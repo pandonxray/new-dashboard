@@ -32,6 +32,7 @@ try:
     from .excel_refresh import refresh_excel_workbook
     from .industry_engine import build_propylene_profit_dashboard
     from .portfolio_engine import build_portfolios
+    from .chart_factory import build_seasonal_chart, build_spread_structure_chart
     from .report_pages import render_report_page
     from .risk_engine import build_risk_report, percentile_of_value, var_es_over_window, zscore_of_value
     from .seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
@@ -49,6 +50,7 @@ except ImportError:
     from src.excel_refresh import refresh_excel_workbook
     from src.industry_engine import build_propylene_profit_dashboard
     from src.portfolio_engine import build_portfolios
+    from src.chart_factory import build_seasonal_chart, build_spread_structure_chart
     from src.report_pages import render_report_page
     from src.risk_engine import build_risk_report, percentile_of_value, var_es_over_window, zscore_of_value
     from src.seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
@@ -63,6 +65,7 @@ else:
 APP_CONFIG = load_yaml(BASE_DIR / "config" / "app.yaml")
 METRIC_CONFIG = load_yaml(BASE_DIR / "config" / "metric.yaml")
 REPORT_CONFIG = load_yaml(BASE_DIR / "config" / "report_charts.yaml")
+RESEARCH_CONFIG = load_yaml(BASE_DIR / "config" / "research.yaml")
 setup_logging(APP_CONFIG.get("logging", {}).get("level", "INFO"), APP_CONFIG.get("logging", {}).get("file"))
 logger = logging.getLogger(__name__)
 
@@ -83,6 +86,12 @@ SOURCE_COLORS = {
     "downstream": "#7aa38f",
 }
 PLOT_TEMPLATE = "plotly_white"
+PRESET_STRUCTURE_PREFIX = "__preset_combo_structure"
+PRESET_STRUCTURE_MONTHS = [f"{month:02d}" for month in range(1, 13)]
+PRESET_CATEGORY_LABEL_OVERRIDES = {
+    "Domestic_PDH": "内盘PDH",
+    "FEI_PDH": "外盘PDH",
+}
 CHINESE_NEW_YEAR_DATES = {
     2000: "2000-02-05",
     2001: "2001-01-24",
@@ -1563,80 +1572,204 @@ def _render_lunar_seasonality_section(series: pd.Series, title: str, years: int)
         st.info("当前样本不足，暂时无法生成农历季节图。")
         return
 
-    tick_vals, tick_text = _lunar_tick_values(axis_meta)
-    chart_prefix = f"{title} " if title else ""
-    fig = px.line(matrix, title=f"{chart_prefix}农历季节性曲线", template=PLOT_TEMPLATE)
-    _add_lunar_latest_marker(fig, series, matrix, title)
-    _apply_plot_style(fig, f"{chart_prefix}农历季节性曲线")
-    fig.update_traces(connectgaps=False)
-    fig.update_xaxes(title_text="农历月日", tickmode="array", tickvals=tick_vals, ticktext=tick_text, tickangle=0)
-    st.plotly_chart(fig, use_container_width=True, key=f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}")
-    st.caption(f"图表说明：{title or '当前序列'} 按农历月日对齐；曲线内部缺口做线性插值，但最新年份未来没有真实数据的尾部不会补成水平线。")
-
-    mean = matrix.mean(axis=1)
-    std = matrix.std(axis=1)
-    band = pd.DataFrame({"均值": mean, "+1σ": mean + std, "-1σ": mean - std})
-    if not band.dropna(how="all").empty:
-        fig_band = px.line(band.dropna(how="all"), title=f"{chart_prefix}农历季节性均值带", template=PLOT_TEMPLATE)
-        _add_lunar_latest_marker(fig_band, series, matrix, title)
-        _apply_plot_style(fig_band, f"{chart_prefix}农历季节性均值带")
-        fig_band.update_traces(connectgaps=False)
-        fig_band.update_xaxes(title_text="农历月日", tickmode="array", tickvals=tick_vals, ticktext=tick_text, tickangle=0)
-        st.plotly_chart(fig_band, use_container_width=True, key=f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}")
-        st.caption(f"图表说明：{title or '当前序列'} 的农历均值与一倍标准差区间，用来判断当前点相对农历季节中枢的位置。")
-
-
-def _render_seasonality_section(series: pd.Series, title: str = "") -> None:
-    _render_section_intro("Seasonality", "季节路径", "同一指标按年对齐后看路径、均值带和当前季节位置。")
-    years = st.slider("季节性回看年数", 3, 15, APP_CONFIG.get("analysis", {}).get("seasonal_years", 5))
-    seasonal_source = _clean_datetime_series(series)
-    if APP_CONFIG.get("analysis", {}).get("remove_feb29", True):
-        seasonal_source = remove_feb29(seasonal_source.to_frame("value"))["value"]
-    matrix = seasonal_matrix(seasonal_source, years, interpolate=True)
-    if matrix.empty:
-        st.info("当前样本不足，暂时无法生成季节性图。")
+    clean = _clean_datetime_series(series)
+    if clean.empty:
+        st.info("当前样本不足，暂时无法生成农历季节图。")
         return
 
-    plot_frame = matrix.copy()
-    plot_frame.index = pd.to_datetime("2001-" + plot_frame.index)
-    chart_prefix = f"{title} " if title else ""
-    fig = px.line(plot_frame, title=f"{chart_prefix}历年季节性曲线", template=PLOT_TEMPLATE)
-    _add_latest_seasonal_marker(fig, seasonal_source, matrix, title)
+    tick_vals, tick_text = _lunar_tick_values(axis_meta)
+    latest_date = clean.index[-1]
+    latest_value = float(clean.iloc[-1])
+    try:
+        latest_lunar_year, lunar_month, lunar_day, is_leap, _ = _solar_to_lunar(latest_date)
+        latest_axis_label = _lunar_axis_label(lunar_month, lunar_day, is_leap)
+    except ValueError:
+        latest_lunar_year = int(clean.index[-1].year)
+        latest_axis_label = ""
+
+    colors = ["#3f68b1", "#20a67a", "#e28a2e", "#7e5cc8", "#2689a7", "#b96548", "#6b8f35"]
+    current_color = "#d63f35"
+    mean_color = "#243447"
+    x_values = matrix.index.astype(str).tolist()
+    fig = go.Figure()
+
+    q10 = matrix.quantile(0.10, axis=1)
+    q90 = matrix.quantile(0.90, axis=1)
+    q25 = matrix.quantile(0.25, axis=1)
+    q75 = matrix.quantile(0.75, axis=1)
+    fig.add_trace(go.Scatter(x=x_values, y=q10, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
+    fig.add_trace(
+        go.Scatter(
+            x=x_values,
+            y=q90,
+            mode="lines",
+            fill="tonexty",
+            fillcolor="rgba(110, 124, 137, 0.075)",
+            line=dict(width=0),
+            name="10%-90%",
+            hoverinfo="skip",
+        )
+    )
+    fig.add_trace(go.Scatter(x=x_values, y=q25, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
+    fig.add_trace(
+        go.Scatter(
+            x=x_values,
+            y=q75,
+            mode="lines",
+            fill="tonexty",
+            fillcolor="rgba(214, 63, 53, 0.055)",
+            line=dict(width=0),
+            name="25%-75%",
+            hoverinfo="skip",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=x_values,
+            y=matrix.mean(axis=1),
+            mode="lines",
+            name="历史均值",
+            line=dict(color=mean_color, width=2.5, dash="dash"),
+            connectgaps=False,
+        )
+    )
+
+    history_index = 0
+    for year in matrix.columns:
+        is_current = str(year) == str(latest_lunar_year)
+        fig.add_trace(
+            go.Scatter(
+                x=x_values,
+                y=matrix[year],
+                mode="lines",
+                name=str(year),
+                line=dict(color=current_color if is_current else colors[history_index % len(colors)], width=4.6 if is_current else 2.6),
+                opacity=1 if is_current else 0.86,
+                connectgaps=False,
+            )
+        )
+        if not is_current:
+            history_index += 1
+
+    row = matrix.loc[latest_axis_label].dropna() if latest_axis_label in matrix.index else pd.Series(dtype=float)
+    seasonal_deviation = float(latest_value - row.mean()) if not row.empty else np.nan
+    seasonal_percentile = float((row <= latest_value).mean() * 100) if not row.empty else np.nan
+    d5 = float(clean.iloc[-1] - clean.iloc[-6]) if len(clean) > 5 else np.nan
+
+    if latest_axis_label in matrix.index:
+        fig.add_trace(
+            go.Scatter(
+                x=[latest_axis_label],
+                y=[latest_value],
+                mode="markers",
+                name="最新点",
+                marker=dict(color=current_color, size=13, line=dict(color="white", width=2)),
+                showlegend=False,
+            )
+        )
+        fig.add_annotation(
+            x=latest_axis_label,
+            y=latest_value,
+            text=f"{latest_lunar_year} 最新 {_format_metric(latest_value)}",
+            showarrow=True,
+            arrowhead=2,
+            arrowsize=0.8,
+            arrowwidth=1,
+            arrowcolor="#9a8a7c",
+            ax=42,
+            ay=-28,
+            bgcolor="rgba(255,255,255,0.86)",
+            bordercolor="rgba(160,145,130,0.35)",
+            borderwidth=1,
+            font=dict(size=12, color="#243447"),
+        )
+
+    chart_title = f"{title} 农历季节性" if title else "农历季节性曲线"
+    subtitle = (
+        f"最新 {latest_date.date().isoformat()}  |  "
+        f"最新值 {_format_metric(latest_value)}  |  "
+        f"5D {_format_metric(d5)}  |  "
+        f"季节性分位 {_format_metric(seasonal_percentile, style='percentile')}  |  "
+        f"季节性偏离 {_format_metric(seasonal_deviation)}"
+    )
     fig.update_layout(
-        margin=dict(l=18, r=18, t=56, b=18),
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        title_font=dict(size=20, color="#edf3ff"),
-        font=dict(color="#cfd9e8"),
-        xaxis=dict(showgrid=False, zeroline=False),
-        yaxis=dict(gridcolor="rgba(255,255,255,0.08)", zeroline=False),
+        title=dict(text=f"{chart_title}<br><sup>{subtitle}</sup>", x=0.02, xanchor="left", font=dict(size=22, color="#243447")),
+        width=1280,
+        height=720,
+        paper_bgcolor="white",
+        plot_bgcolor="white",
+        margin=dict(l=54, r=24, t=82, b=52),
+        font=dict(family="Microsoft YaHei, Arial, sans-serif", size=14, color="#555555"),
+        legend=dict(
+            orientation="h",
+            yanchor="bottom",
+            y=1.015,
+            xanchor="right",
+            x=1,
+            bgcolor="rgba(255,255,255,0.70)",
+            borderwidth=0,
+            font=dict(size=11),
+            itemwidth=30,
+        ),
+        hovermode="x unified",
+    )
+    fig.update_xaxes(
+        title_text="",
+        tickmode="array",
+        tickvals=tick_vals,
+        ticktext=tick_text,
+        tickangle=0,
+        automargin=False,
+        gridcolor="rgba(36, 52, 71, 0.05)",
+        linecolor="rgba(36, 52, 71, 0.16)",
+        ticks="outside",
+        tickfont=dict(size=12),
+    )
+    fig.update_yaxes(
+        title_text="",
+        automargin=False,
+        gridcolor="rgba(36, 52, 71, 0.10)",
+        zeroline=False,
+        linecolor="rgba(36, 52, 71, 0.16)",
+        ticks="outside",
+        tickfont=dict(size=12),
     )
     st.plotly_chart(fig, use_container_width=True, key=f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}")
-    st.caption(f"图表说明：{title or '当前序列'} 的历年季节性曲线，同一日历日期对齐；红色点为最新观测，红色加粗线为最新年份。")
+    st.caption(f"图表说明：{title or '当前序列'} 按农历月日对齐；彩色线为历史年份，红色加粗线为最新农历年份，浅色带为历史分位区间。")
 
-    mean = matrix.mean(axis=1)
-    std = matrix.std(axis=1)
-    band = pd.DataFrame({"均值": mean, "+1σ": mean + std, "-1σ": mean - std})
-    band.index = pd.to_datetime("2001-" + band.index)
-    if not band.dropna(how="all").empty:
-        fig_band = px.line(band.dropna(how="all"), title=f"{chart_prefix}季节性均值带", template=PLOT_TEMPLATE)
-        _add_latest_seasonal_marker(fig_band, seasonal_source, matrix, title)
-        fig_band.update_layout(
-            margin=dict(l=18, r=18, t=56, b=18),
-            paper_bgcolor="rgba(0,0,0,0)",
-            plot_bgcolor="rgba(0,0,0,0)",
-            title_font=dict(size=20, color="#edf3ff"),
-            font=dict(color="#cfd9e8"),
-            xaxis=dict(showgrid=False, zeroline=False),
-            yaxis=dict(gridcolor="rgba(255,255,255,0.08)", zeroline=False),
-        )
-        st.plotly_chart(fig_band, use_container_width=True, key=f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}")
-        st.caption(f"图表说明：{title or '当前序列'} 的季节性均值与一倍标准差区间，用来观察当前点相对季节中枢的偏离。")
+    cols = st.columns(2)
+    cols[0].metric("季节性分位", _format_metric(seasonal_percentile, style="percentile"))
+    cols[1].metric("季节性偏离", _format_metric(seasonal_deviation))
 
+
+def _render_report_style_seasonal_chart(series: pd.Series, title: str, years: int) -> None:
+    seasonal_source = _clean_datetime_series(series)
+    if seasonal_source.empty:
+        st.info("当前样本不足，暂时无法生成季节性图。")
+        return
+    chart_title = f"{title} 季节性" if title else "季节性曲线"
+    artifact = build_seasonal_chart(
+        seasonal_source,
+        title=chart_title,
+        chart_id=f"dashboard_seasonal_{next(_PLOTLY_KEY_COUNTER)}",
+        aspect="PPT 16:9",
+        years=years,
+    )
+    if artifact.status != "ready":
+        st.info(artifact.message or "当前样本不足，暂时无法生成季节性图。")
+        return
+    st.plotly_chart(artifact.fig, use_container_width=True, key=f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}")
+    st.caption(f"图表说明：{title or '当前序列'} 按自然日历对齐；彩色线为历史年份，红色加粗线为最新年份，浅色带为历史分位区间。")
     metrics = seasonal_stats(seasonal_source, years)
     cols = st.columns(2)
     cols[0].metric("季节性分位", _format_metric(metrics["seasonal_percentile"], style="percentile"))
     cols[1].metric("季节性偏离", _format_metric(metrics["seasonal_deviation"]))
+
+
+def _render_seasonality_section(series: pd.Series, title: str = "") -> None:
+    _render_section_intro("Seasonality", "季节路径", "同一指标按年对齐后看路径、分位带和当前季节位置。")
+    years = st.slider("季节性回看年数", 3, 15, APP_CONFIG.get("analysis", {}).get("seasonal_years", 5))
+    _render_report_style_seasonal_chart(series, title, years)
 
 
 def _render_seasonality_section_soft(series: pd.Series, title: str = "") -> None:
@@ -1646,39 +1779,7 @@ def _render_seasonality_section_soft(series: pd.Series, title: str = "") -> None
     if view_mode == "农历日历":
         _render_lunar_seasonality_section(series, title, years)
         return
-
-    seasonal_source = _clean_datetime_series(series)
-    if APP_CONFIG.get("analysis", {}).get("remove_feb29", True):
-        seasonal_source = remove_feb29(seasonal_source.to_frame("value"))["value"]
-    matrix = seasonal_matrix(seasonal_source, years, interpolate=True)
-    if matrix.empty:
-        st.info("当前样本不足，暂时无法生成季节性图。")
-        return
-
-    plot_frame = matrix.copy()
-    plot_frame.index = pd.to_datetime("2001-" + plot_frame.index)
-    chart_prefix = f"{title} " if title else ""
-    fig = px.line(plot_frame, title=f"{chart_prefix}历年季节性曲线", template=PLOT_TEMPLATE)
-    _add_latest_seasonal_marker(fig, seasonal_source, matrix, title)
-    _apply_plot_style(fig, f"{chart_prefix}历年季节性曲线")
-    st.plotly_chart(fig, use_container_width=True, key=f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}")
-    st.caption(f"图表说明：{title or '当前序列'} 的历年季节性曲线，同一日历日期对齐；红色点为最新观测，红色加粗线为最新年份。")
-
-    mean = matrix.mean(axis=1)
-    std = matrix.std(axis=1)
-    band = pd.DataFrame({"均值": mean, "+1σ": mean + std, "-1σ": mean - std})
-    band.index = pd.to_datetime("2001-" + band.index)
-    if not band.dropna(how="all").empty:
-        fig_band = px.line(band.dropna(how="all"), title=f"{chart_prefix}季节性均值带", template=PLOT_TEMPLATE)
-        _add_latest_seasonal_marker(fig_band, seasonal_source, matrix, title)
-        _apply_plot_style(fig_band, f"{chart_prefix}季节性均值带")
-        st.plotly_chart(fig_band, use_container_width=True, key=f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}")
-        st.caption(f"图表说明：{title or '当前序列'} 的季节性均值与一倍标准差区间，用来观察当前点相对季节中枢的偏离。")
-
-    metrics = seasonal_stats(seasonal_source, years)
-    cols = st.columns(2)
-    cols[0].metric("季节性分位", _format_metric(metrics["seasonal_percentile"], style="percentile"))
-    cols[1].metric("季节性偏离", _format_metric(metrics["seasonal_deviation"]))
+    _render_report_style_seasonal_chart(series, title, years)
 
 
 def _build_driver_frame(package) -> pd.DataFrame:
@@ -1831,6 +1932,112 @@ def _lookup_basis_meta(meta: pd.DataFrame, metric_name: str) -> tuple[str, str]:
     return str(row.get("formula", metric_name) or metric_name), str(row.get("note", "") or "")
 
 
+def _strategy_category_label(category: str) -> str:
+    if category in PRESET_CATEGORY_LABEL_OVERRIDES:
+        return PRESET_CATEGORY_LABEL_OVERRIDES[category]
+    research_meta = RESEARCH_CONFIG.get("category_map", {}).get(category, {})
+    display_category = str(research_meta.get("display_category", "") or "").strip()
+    return display_category or category
+
+
+def _extract_strategy_month(name: str) -> str | None:
+    matches = re.findall(r"(?<!\d)(0[1-9]|1[0-2])(?!\d)", str(name))
+    unique = sorted(set(matches))
+    if len(unique) == 1:
+        return unique[0]
+    return None
+
+
+def _build_preset_structure_frame(
+    portfolios: pd.DataFrame,
+    strategy_df: pd.DataFrame,
+    category: str,
+) -> tuple[pd.DataFrame, dict[str, str], list[str]]:
+    if portfolios.empty or strategy_df.empty or not category:
+        return pd.DataFrame(), {}, PRESET_STRUCTURE_MONTHS
+
+    monthly_columns: dict[str, str] = {}
+    category_rows = strategy_df[strategy_df["Category"].astype(str) == category]
+    for _, row in category_rows.iterrows():
+        strategy_name = str(row.get("StrategyName", "") or "")
+        if strategy_name not in portfolios.columns:
+            continue
+        month = _extract_strategy_month(strategy_name)
+        if month is None:
+            continue
+        monthly_columns.setdefault(month, strategy_name)
+
+    if len(monthly_columns) < 6:
+        return pd.DataFrame(), monthly_columns, PRESET_STRUCTURE_MONTHS
+
+    available_months = [month for month in PRESET_STRUCTURE_MONTHS if month in monthly_columns]
+    selected_columns = [monthly_columns[month] for month in available_months]
+    structure_frame = portfolios[selected_columns].rename(
+        columns={monthly_columns[month]: f"{PRESET_STRUCTURE_PREFIX}_{month}" for month in available_months}
+    )
+    return structure_frame, monthly_columns, PRESET_STRUCTURE_MONTHS
+
+
+def _render_preset_structure_section(
+    portfolios: pd.DataFrame,
+    strategy_df: pd.DataFrame,
+    driver_strategy_row: pd.Series | None,
+) -> None:
+    if driver_strategy_row is None:
+        return
+
+    category = str(driver_strategy_row.get("Category", "") or "")
+    structure_frame, monthly_columns, tenors = _build_preset_structure_frame(portfolios, strategy_df, category)
+    if structure_frame.empty:
+        return
+
+    display_category = _strategy_category_label(category)
+    current_month = f"{pd.Timestamp.today().month:02d}"
+    _render_section_intro(
+        "Structure",
+        "预设组合月度结构",
+        f"{display_category} 同一口径下的月份结构，从当前自然月 M={current_month} 开始向后滚动展示。",
+    )
+
+    artifact = build_spread_structure_chart(
+        spread_family=PRESET_STRUCTURE_PREFIX,
+        display_family=display_category,
+        tenors=tenors,
+        snapshot_offsets=REPORT_CONFIG.get("snapshot_offsets", []),
+        frame=structure_frame,
+        title=f"{display_category} 月度结构",
+        chart_id=f"preset_structure_{re.sub(r'[^0-9A-Za-z_]+', '_', category)}",
+        aspect="Dashboard 宽屏",
+        tenor_mode="rolling_month",
+        tenor_count=12,
+    )
+    artifact.fig.update_yaxes(title_text="数值")
+    st.plotly_chart(artifact.fig, use_container_width=True, key=f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}")
+
+    latest_frame = structure_frame.dropna(how="all")
+    if not latest_frame.empty:
+        latest_date = latest_frame.index.max()
+        latest_row = structure_frame.loc[latest_date]
+        tenor_order = [str(item) for item in artifact.meta.get("tenor_order", tenors)]
+        rows: list[dict[str, object]] = []
+        for idx, month in enumerate(tenor_order):
+            column = f"{PRESET_STRUCTURE_PREFIX}_{month}"
+            if column not in latest_row.index:
+                continue
+            value = latest_row.get(column)
+            rows.append(
+                {
+                    "滚动位置": "M" if idx == 0 else f"M+{idx}",
+                    "月份": month,
+                    "组合": monthly_columns.get(month, ""),
+                    "最新值": _format_metric(float(value)) if pd.notna(value) else "N/A",
+                    "数据日期": pd.Timestamp(latest_date).date().isoformat(),
+                }
+            )
+        with st.expander("查看最新结构数据", expanded=False):
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+
 def _merge_notes(*notes: str) -> str:
     cleaned = [note.strip() for note in notes if isinstance(note, str) and note.strip()]
     return "<br><br>".join(cleaned)
@@ -1904,6 +2111,8 @@ def _render_market_view(
     coverage: pd.DataFrame | None,
     driver_strategy_row: pd.Series | None,
     merged_for_formula: pd.DataFrame,
+    portfolios: pd.DataFrame,
+    strategy_df: pd.DataFrame,
 ) -> None:
     if series.dropna().empty:
         st.warning("当前选择没有可分析的数据。")
@@ -1923,6 +2132,7 @@ def _render_market_view(
         with top_right:
             _render_distribution_chart(series, f"{title} 数值分布", SOURCE_COLORS.get(source_key, "#6f8fa8"))
         _render_dual_axis_comparison(series, title, merged_for_formula, SOURCE_COLORS.get(source_key, "#6f8fa8"))
+        _render_preset_structure_section(portfolios, strategy_df, driver_strategy_row)
 
         if coverage is not None:
             st.markdown('<div class="section-chip">可用区间</div>', unsafe_allow_html=True)
@@ -2101,7 +2311,20 @@ def run_dashboard_app() -> None:
         if series.empty:
             st.warning("当前选择没有可用样本。")
         else:
-            _render_market_view(workbook_path, source_key, title, series, formula, note, combo_frame, coverage, driver_strategy_row, merged_for_formula)
+            _render_market_view(
+                workbook_path,
+                source_key,
+                title,
+                series,
+                formula,
+                note,
+                combo_frame,
+                coverage,
+                driver_strategy_row,
+                merged_for_formula,
+                portfolios,
+                strategy_df,
+            )
 
     with downstream_tab:
         _render_downstream_board(sources["downstream"], downstream_meta)

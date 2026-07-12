@@ -31,6 +31,7 @@ try:
     )
     from .excel_refresh import refresh_excel_workbook
     from .industry_engine import build_propylene_profit_dashboard
+    from .metric_metadata import resolve_metric_metadata
     from .portfolio_engine import build_portfolios
     from .chart_factory import build_seasonal_chart, build_spread_structure_chart
     from .report_pages import render_report_page
@@ -49,6 +50,7 @@ except ImportError:
     )
     from src.excel_refresh import refresh_excel_workbook
     from src.industry_engine import build_propylene_profit_dashboard
+    from src.metric_metadata import resolve_metric_metadata
     from src.portfolio_engine import build_portfolios
     from src.chart_factory import build_seasonal_chart, build_spread_structure_chart
     from src.report_pages import render_report_page
@@ -865,10 +867,36 @@ def _source_selectbox(label: str, key: str, allowed_sources: list[str]) -> str:
     return st.sidebar.selectbox(label, allowed_sources, format_func=lambda x: SOURCE_LABELS[x], key=key)
 
 
+def _basis_metric_display_label(column: str) -> str:
+    fixed_labels = {
+        "PP_basis_north_china": "PP基差 · 华北",
+        "PP_basis_east_china": "PP基差 · 华东",
+        "PL_basis_shandong": "丙烯基差 · 山东现货-PL连续/活跃",
+        "PL_basis_nea": "丙烯基差 · NEA现货-PL连续/活跃",
+        "PL_basis_sea": "丙烯基差 · SEA现货-PL连续/活跃",
+        "MA_basis_taicang": "MA基差 · 太仓进口-活跃合约",
+    }
+    if column in fixed_labels:
+        return fixed_labels[column]
+
+    match = re.match(r"^PL_basis_(shandong|nea|sea)_(0[1-9]|1[0-2])$", str(column))
+    if not match:
+        return column
+    benchmark, month = match.groups()
+    benchmark_label = {"shandong": "山东", "nea": "NEA", "sea": "SEA"}[benchmark]
+    rolling_months = [f"{((pd.Timestamp.today().month - 1 + offset) % 12) + 1:02d}" for offset in range(3)]
+    if month in rolling_months:
+        offset = rolling_months.index(month)
+        position = "M" if offset == 0 else f"M+{offset}"
+        return f"丙烯基差 · {benchmark_label}现货-PL{month}（{position}）"
+    return f"丙烯基差 · {benchmark_label}现货-PL{month}"
+
+
 def _grouped_series_select(source_key: str, frame: pd.DataFrame, key_prefix: str, downstream_meta: pd.DataFrame | None = None) -> str:
     groups = _series_groups(source_key, frame.columns.tolist(), downstream_meta)
     group = st.sidebar.selectbox("选择类别", list(groups.keys()), key=f"{key_prefix}_group")
-    return st.sidebar.selectbox("选择指标", groups[group], key=f"{key_prefix}_item")
+    format_func = _basis_metric_display_label if source_key == "basis" else str
+    return st.sidebar.selectbox("选择指标", groups[group], format_func=format_func, key=f"{key_prefix}_item")
 
 
 def _grouped_strategy_selectbox(strategy_df: pd.DataFrame, key_prefix: str) -> str:
@@ -1229,7 +1257,7 @@ def _render_risk_section(series: pd.Series, controls: dict[str, float]) -> None:
         _render_metric_table("最大回撤", mdd, style="ratio_pct")
 
 
-def _render_time_series_chart(series: pd.Series, title: str, color: str, key: str | None = None) -> None:
+def _render_time_series_chart(series: pd.Series, title: str, color: str, key: str | None = None, unit: str = "") -> None:
     key = key or f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}"
     frame = series.dropna().rename("value").to_frame()
     fig = go.Figure()
@@ -1244,10 +1272,12 @@ def _render_time_series_chart(series: pd.Series, title: str, color: str, key: st
         )
     )
     _apply_plot_style(fig, title, showlegend=False)
+    if unit:
+        fig.update_yaxes(title_text=unit)
     st.plotly_chart(fig, use_container_width=True, key=key)
 
 
-def _render_distribution_chart(series: pd.Series, title: str, color: str, key: str | None = None) -> None:
+def _render_distribution_chart(series: pd.Series, title: str, color: str, key: str | None = None, unit: str = "") -> None:
     key = key or f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}"
     fig = go.Figure()
     fig.add_trace(
@@ -1260,6 +1290,8 @@ def _render_distribution_chart(series: pd.Series, title: str, color: str, key: s
         )
     )
     _apply_plot_style(fig, title, showlegend=False)
+    if unit:
+        fig.update_xaxes(title_text=unit)
     st.plotly_chart(fig, use_container_width=True, key=key)
 
 
@@ -1742,7 +1774,7 @@ def _render_lunar_seasonality_section(series: pd.Series, title: str, years: int)
     cols[1].metric("季节性偏离", _format_metric(seasonal_deviation))
 
 
-def _render_report_style_seasonal_chart(series: pd.Series, title: str, years: int) -> None:
+def _render_report_style_seasonal_chart(series: pd.Series, title: str, years: int, unit: str = "") -> None:
     seasonal_source = _clean_datetime_series(series)
     if seasonal_source.empty:
         st.info("当前样本不足，暂时无法生成季节性图。")
@@ -1758,6 +1790,8 @@ def _render_report_style_seasonal_chart(series: pd.Series, title: str, years: in
     if artifact.status != "ready":
         st.info(artifact.message or "当前样本不足，暂时无法生成季节性图。")
         return
+    if unit:
+        artifact.fig.update_yaxes(title_text=unit)
     st.plotly_chart(artifact.fig, use_container_width=True, key=f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}")
     st.caption(f"图表说明：{title or '当前序列'} 按自然日历对齐；彩色线为历史年份，红色加粗线为最新年份，浅色带为历史分位区间。")
     metrics = seasonal_stats(seasonal_source, years)
@@ -1772,14 +1806,14 @@ def _render_seasonality_section(series: pd.Series, title: str = "") -> None:
     _render_report_style_seasonal_chart(series, title, years)
 
 
-def _render_seasonality_section_soft(series: pd.Series, title: str = "") -> None:
+def _render_seasonality_section_soft(series: pd.Series, title: str = "", unit: str = "") -> None:
     _render_section_intro("Seasonality", "季节路径", "把历年路径放在同一时间轴上，看当前点位在季节上偏高还是偏低。")
     view_mode = st.radio("季节性视图", ["自然日历", "农历日历"], horizontal=True, key=f"seasonal_view_{title}")
     years = st.slider("季节性回看年数", 3, 15, APP_CONFIG.get("analysis", {}).get("seasonal_years", 5))
     if view_mode == "农历日历":
         _render_lunar_seasonality_section(series, title, years)
         return
-    _render_report_style_seasonal_chart(series, title, years)
+    _render_report_style_seasonal_chart(series, title, years, unit)
 
 
 def _build_driver_frame(package) -> pd.DataFrame:
@@ -1978,6 +2012,25 @@ def _build_preset_structure_frame(
     return structure_frame, monthly_columns, PRESET_STRUCTURE_MONTHS
 
 
+def _render_structure_metric_cards(artifact) -> None:
+    meta = artifact.meta or {}
+    items = [
+        ("近端斜率 M+1-M", meta.get("near_slope")),
+        ("M+2-M", meta.get("m_to_m2")),
+        ("结构高点", meta.get("curve_high")),
+        ("结构低点", meta.get("curve_low")),
+        ("较一周前曲线均变", meta.get("week_mean_change")),
+        ("近端斜率周变化", meta.get("near_slope_week_change")),
+    ]
+    columns = st.columns(len(items))
+    for column, (label, value) in zip(columns, items):
+        if isinstance(value, (int, float, np.integer, np.floating)):
+            display = _format_metric(float(value)) if pd.notna(value) else "N/A"
+        else:
+            display = str(value or "N/A")
+        column.metric(label, display)
+
+
 def _render_preset_structure_section(
     portfolios: pd.DataFrame,
     strategy_df: pd.DataFrame,
@@ -1992,11 +2045,19 @@ def _render_preset_structure_section(
         return
 
     display_category = _strategy_category_label(category)
-    current_month = f"{pd.Timestamp.today().month:02d}"
+    anchor_choice = st.radio(
+        "结构月份锚点",
+        ["数据最新日期", "当前自然月"],
+        horizontal=True,
+        key=f"preset_structure_anchor_{category}",
+    )
+    latest_structure_date = structure_frame.dropna(how="all").index.max()
+    anchor_date = pd.Timestamp.today() if anchor_choice == "当前自然月" else pd.Timestamp(latest_structure_date)
+    anchor_month = f"{anchor_date.month:02d}"
     _render_section_intro(
         "Structure",
         "预设组合月度结构",
-        f"{display_category} 同一口径下的月份结构，从当前自然月 M={current_month} 开始向后滚动展示。",
+        f"{display_category} 同一口径下的月份结构，从锚点月 M={anchor_month} 开始向后滚动展示。",
     )
 
     artifact = build_spread_structure_chart(
@@ -2008,11 +2069,12 @@ def _render_preset_structure_section(
         title=f"{display_category} 月度结构",
         chart_id=f"preset_structure_{re.sub(r'[^0-9A-Za-z_]+', '_', category)}",
         aspect="Dashboard 宽屏",
-        tenor_mode="rolling_month",
+        tenor_mode="calendar_month" if anchor_choice == "当前自然月" else "data_latest_month",
         tenor_count=12,
     )
     artifact.fig.update_yaxes(title_text="数值")
     st.plotly_chart(artifact.fig, use_container_width=True, key=f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}")
+    _render_structure_metric_cards(artifact)
 
     latest_frame = structure_frame.dropna(how="all")
     if not latest_frame.empty:
@@ -2036,6 +2098,95 @@ def _render_preset_structure_section(
             )
         with st.expander("查看最新结构数据", expanded=False):
             st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+
+def _propylene_basis_family(metric_name: str) -> tuple[str, str] | None:
+    match = re.match(r"^PL_basis_(shandong|nea|sea)(?:_(?:0[1-9]|1[0-2]))?$", str(metric_name))
+    if match:
+        benchmark = match.group(1)
+    else:
+        preset_names = {
+            "丙烯基差_山东": "shandong",
+            "丙烯基差_NEA": "nea",
+            "丙烯基差_SEA": "sea",
+        }
+        benchmark = preset_names.get(str(metric_name))
+        if benchmark is None:
+            return None
+    labels = {"shandong": "山东", "nea": "NEA", "sea": "SEA"}
+    return f"PL_basis_{benchmark}", labels[benchmark]
+
+
+def _render_propylene_basis_structure_section(
+    source_key: str,
+    metric_name: str,
+    merged_for_formula: pd.DataFrame,
+) -> None:
+    if source_key != "basis":
+        return
+    family = _propylene_basis_family(metric_name)
+    if family is None:
+        return
+
+    family_prefix, benchmark_label = family
+    structure_columns = [f"{family_prefix}_{month}" for month in PRESET_STRUCTURE_MONTHS]
+    available_columns = [column for column in structure_columns if column in merged_for_formula.columns]
+    if len(available_columns) < 3:
+        st.info("丙烯固定月份基差数据不足，暂时无法生成 M 到 M+2 结构图。")
+        return
+
+    structure_frame = merged_for_formula[available_columns].copy()
+    anchor_choice = st.radio(
+        "结构月份锚点",
+        ["数据最新日期", "当前自然月"],
+        horizontal=True,
+        key=f"basis_structure_anchor_{benchmark_label}",
+    )
+    latest_structure_date = structure_frame.dropna(how="all").index.max()
+    anchor_date = pd.Timestamp.today() if anchor_choice == "当前自然月" else pd.Timestamp(latest_structure_date)
+    anchor_month = f"{anchor_date.month:02d}"
+    _render_section_intro(
+        "Basis Structure",
+        f"丙烯基差期限结构 · {benchmark_label}",
+        f"同一现货口径分别减去 PL 月份合约；从锚点月 M={anchor_month} 展示到 M+2。",
+    )
+    artifact = build_spread_structure_chart(
+        spread_family=family_prefix,
+        display_family=f"{benchmark_label}基差",
+        tenors=PRESET_STRUCTURE_MONTHS,
+        snapshot_offsets=REPORT_CONFIG.get("snapshot_offsets", []),
+        frame=structure_frame,
+        title=f"丙烯基差结构 · {benchmark_label}现货-PL",
+        chart_id=f"propylene_basis_structure_{benchmark_label}",
+        aspect="Dashboard 宽屏",
+        tenor_mode="calendar_month" if anchor_choice == "当前自然月" else "data_latest_month",
+        tenor_count=3,
+    )
+    artifact.fig.update_yaxes(title_text="基差")
+    st.plotly_chart(artifact.fig, use_container_width=True, key=f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}")
+    _render_structure_metric_cards(artifact)
+
+    latest_frame = structure_frame.dropna(how="all")
+    if latest_frame.empty:
+        return
+    latest_date = pd.Timestamp(latest_frame.index.max())
+    latest_row = structure_frame.loc[latest_date]
+    tenor_order = [str(item) for item in artifact.meta.get("tenor_order", [])]
+    rows = []
+    for offset, month in enumerate(tenor_order):
+        column = f"{family_prefix}_{month}"
+        value = latest_row.get(column, np.nan)
+        rows.append(
+            {
+                "滚动位置": "M" if offset == 0 else f"M+{offset}",
+                "月份合约": f"PL{month}",
+                "计算公式": f"{benchmark_label}现货 - PL{month}",
+                "最新基差": _format_metric(float(value)) if pd.notna(value) else "N/A",
+                "数据日期": latest_date.date().isoformat(),
+            }
+        )
+    with st.expander("查看最新基差结构数据", expanded=False):
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
 
 def _merge_notes(*notes: str) -> str:
@@ -2118,6 +2269,13 @@ def _render_market_view(
         st.warning("当前选择没有可分析的数据。")
         return
 
+    metadata_source = "portfolios" if driver_strategy_row is not None else source_key
+    metadata = resolve_metric_metadata(metadata_source, title, label=title, formula=formula)
+    metadata_note = (
+        f"单位：{metadata['unit']} ｜ 数据源：{metadata['source_label']} ｜ "
+        f"更新频率：{metadata['frequency']} ｜ 允许滞后：{metadata['lag_tolerance_days']}天"
+    )
+    note = _merge_notes(note, metadata_note)
     controls = _risk_controls(series)
     driver_package = build_driver_package(merged_for_formula, driver_strategy_row) if driver_strategy_row is not None else None
     _render_market_header(title, source_key, workbook_path, formula, note, series)
@@ -2128,10 +2286,21 @@ def _render_market_view(
         _render_research_snapshot(series, title)
         top_left, top_right = st.columns([1.9, 1.1])
         with top_left:
-            _render_time_series_chart(series, f"{title} 历史走势", SOURCE_COLORS.get(source_key, "#6f8fa8"))
+            _render_time_series_chart(
+                series,
+                f"{title} 历史走势",
+                SOURCE_COLORS.get(source_key, "#6f8fa8"),
+                unit=metadata["unit"],
+            )
         with top_right:
-            _render_distribution_chart(series, f"{title} 数值分布", SOURCE_COLORS.get(source_key, "#6f8fa8"))
+            _render_distribution_chart(
+                series,
+                f"{title} 数值分布",
+                SOURCE_COLORS.get(source_key, "#6f8fa8"),
+                unit=metadata["unit"],
+            )
         _render_dual_axis_comparison(series, title, merged_for_formula, SOURCE_COLORS.get(source_key, "#6f8fa8"))
+        _render_propylene_basis_structure_section(source_key, title, merged_for_formula)
         _render_preset_structure_section(portfolios, strategy_df, driver_strategy_row)
 
         if coverage is not None:
@@ -2152,7 +2321,7 @@ def _render_market_view(
     with risk_tab:
         _render_risk_section(series, controls)
     with seasonal_tab:
-        _render_seasonality_section_soft(series, title)
+        _render_seasonality_section_soft(series, title, metadata["unit"])
 
 
 def _render_downstream_board(downstream_df: pd.DataFrame, downstream_meta: pd.DataFrame) -> None:
@@ -2185,7 +2354,7 @@ def _render_downstream_board(downstream_df: pd.DataFrame, downstream_meta: pd.Da
         formula, note = _lookup_downstream_meta(downstream_meta, metric_name)
         _render_formula_box(formula, note)
         metric_series = downstream_df[metric_name].dropna()
-        _render_time_series_chart(metric_series, f"{metric_name} 历史走势", SOURCE_COLORS["downstream"])
+        _render_time_series_chart(metric_series, f"{metric_name} 历史走势", SOURCE_COLORS["downstream"], unit="元/吨")
 
         compare_metrics = downstream_meta.loc[downstream_meta["category"] == category, "metric"].tolist()
         compare_frame = downstream_df[compare_metrics].dropna(how="all").tail(180)

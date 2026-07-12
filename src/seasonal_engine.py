@@ -49,7 +49,7 @@ def seasonal_matrix(series: pd.Series, years: int = 5, interpolate: bool = True)
     return matrix
 
 
-def seasonal_stats(series: pd.Series, years: int = 5) -> dict[str, float]:
+def seasonal_stats(series: pd.Series, years: int = 5) -> dict[str, float | int]:
     series = _ensure_datetime_index(series.dropna())
     matrix = seasonal_matrix(series, years=years)
     if matrix.empty:
@@ -59,15 +59,27 @@ def seasonal_stats(series: pd.Series, years: int = 5) -> dict[str, float]:
     if latest.empty:
         return {"seasonal_percentile": np.nan, "seasonal_deviation": np.nan}
 
+    current_year = int(latest.index.max().year)
+    history_matrix = matrix.drop(columns=[current_year], errors="ignore")
     today = latest.index.max().strftime("%m-%d")
-    row = matrix.loc[today].dropna() if today in matrix.index else pd.Series(dtype=float)
+    row = history_matrix.loc[today].dropna() if today in history_matrix.index else pd.Series(dtype=float)
     current = latest.iloc[-1]
     if row.empty:
-        return {"seasonal_percentile": np.nan, "seasonal_deviation": np.nan}
+        return {
+            "seasonal_percentile": np.nan,
+            "seasonal_deviation": np.nan,
+            "history_years": int(history_matrix.shape[1]),
+            "history_samples": 0,
+        }
 
     percentile = float((row <= current).mean() * 100)
     deviation = float(current - row.mean())
-    return {"seasonal_percentile": percentile, "seasonal_deviation": deviation}
+    return {
+        "seasonal_percentile": percentile,
+        "seasonal_deviation": deviation,
+        "history_years": int(history_matrix.shape[1]),
+        "history_samples": int(row.shape[0]),
+    }
 
 
 def seasonal_percentile_band(

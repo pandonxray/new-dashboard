@@ -35,6 +35,14 @@ state_metrics:
     label: PG
     source: wind
     candidates: [LPG01]
+  - id: propylene_futures
+    label: 丙烯期货
+    source: wind_continue
+    candidates: [PL_c]
+  - id: pp_pl_spread
+    label: PP-PL价差
+    source: portfolios
+    candidates: [PP_PL_01_spread]
   - id: fei_cp
     label: FEI-CP
     source: portfolios
@@ -137,11 +145,56 @@ charts:
     title: PO利润季节性
     source: downstream
     candidates: [PO利润-氯醇法, HPPO利润]
+  po_chlorohydrin_margin_seasonal:
+    type: seasonal
+    title: 山东PO利润（氯醇法）季节性
+    source: downstream
+    candidates: [PO利润-氯醇法]
+  hppo_margin_seasonal:
+    type: seasonal
+    title: 山东PO利润（HPPO）季节性
+    source: downstream
+    candidates: [HPPO利润]
   acrylonitrile_margin_seasonal:
     type: seasonal
     title: 丙烯腈利润季节性
     source: downstream
     candidates: [丙烯腈利润]
+  acrylic_acid_margin_seasonal:
+    type: seasonal
+    title: 丙烯酸利润季节性
+    source: downstream
+    candidates: [丙烯酸利润]
+  butanol_margin_seasonal:
+    type: seasonal
+    title: 丁醇利润季节性
+    source: downstream
+    candidates: [丁醇利润]
+  octanol_margin_seasonal:
+    type: seasonal
+    title: 辛醇利润季节性
+    source: downstream
+    candidates: [辛醇利润]
+  phenol_ketone_margin_seasonal:
+    type: seasonal
+    title: 酚酮综合利润季节性
+    source: downstream
+    candidates: [酚酮综合利润]
+  powder_margin_seasonal:
+    type: seasonal
+    title: PP粉料利润季节性
+    source: downstream
+    candidates: [粉料利润]
+  polyether_po_spread_seasonal:
+    type: seasonal
+    title: 软泡聚醚-PO价差季节性
+    source: downstream
+    candidates: [软泡聚醚-PO价差]
+  comprehensive_netback_seasonal:
+    type: seasonal
+    title: 下游综合净回值季节性
+    source: downstream
+    candidates: [综合净回值]
   port_inventory_seasonal:
     type: seasonal
     title: 港口库存季节性
@@ -183,6 +236,20 @@ charts:
     title: PDH利润 09月季节性
     source: portfolios
     candidates: [FEI_PDH_09, Domestic_PDH_09]
+  pdh_margin_structure:
+    type: spread_structure
+    title: 外盘PDH月度结构
+    source: portfolios
+    spread_family: FEI_PDH
+    display_family: 外盘PDH
+    tenor_mode: rolling_month
+    tenor_count: 12
+    tenors: ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]
+  mto_09_seasonal:
+    type: seasonal
+    title: MTO 09估值季节性
+    source: portfolios
+    candidates: [MTO_09]
 
   afei_seasonal:
     type: seasonal
@@ -272,6 +339,92 @@ charts:
     tenor_mode: rolling_month
     tenor_count: 12
     tenors: ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]
+  pl_curve_snapshots:
+    type: curve_snapshot
+    title: PL丙烯期货期限结构
+    source: wind
+    curve_family: PL
+    display_family: PL
+    tenor_mode: rolling_month
+    tenor_count: 12
+    tenors: ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]
+
+  pp_pl_structure:
+    type: spread_structure
+    title: PP-PL价差结构
+    source: portfolios
+    spread_family: PP_PL
+    display_family: PP-PL
+    tenor_mode: rolling_month
+    tenor_count: 12
+    tenors: ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]
+  pp_pl_main_month_seasonal:
+    type: seasonal
+    title: PP-PL主力月价差季节性
+    title_template: "PP-PL {month_label}（{tenor}月）价差季节性"
+    source: portfolios
+    dynamic_tenor:
+      offset: 2
+    candidate_templates: ["PP_PL_{tenor}_spread"]
+
+  propylene_basis_m_seasonal:
+    type: seasonal
+    title: 山东丙烯基差 M季节性
+    title_template: "山东丙烯基差 {month_label}（现货-PL{tenor}）季节性"
+    source: basis
+    dynamic_tenor:
+      offset: 0
+    candidate_templates: ["PL_basis_shandong_{tenor}"]
+  propylene_basis_m1_seasonal:
+    type: seasonal
+    title: 山东丙烯基差 M+1季节性
+    title_template: "山东丙烯基差 {month_label}（现货-PL{tenor}）季节性"
+    source: basis
+    dynamic_tenor:
+      offset: 1
+    candidate_templates: ["PL_basis_shandong_{tenor}"]
+  propylene_basis_m2_seasonal:
+    type: seasonal
+    title: 山东丙烯基差 M+2季节性
+    title_template: "山东丙烯基差 {month_label}（现货-PL{tenor}）季节性"
+    source: basis
+    dynamic_tenor:
+      offset: 2
+    candidate_templates: ["PL_basis_shandong_{tenor}"]
+  propylene_basis_structure:
+    type: spread_structure
+    title: 山东丙烯基差 M至M+2结构
+    source: basis_formula
+    spread_family: PL_basis_shandong
+    display_family: 山东丙烯基差
+    tenor_mode: rolling_month
+    tenor_count: 3
+    tenors: ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]
+
+  pl_m1_m2_spread_seasonal:
+    type: seasonal_spread
+    title: PL M+1-M+2月差季节性
+    title_template: "PL {left_month_label}-{right_month_label}月差（{left_tenor}-{right_tenor}月）季节性"
+    left:
+      source: wind
+      family: PL
+      tenor_offset: 1
+    right:
+      source: wind
+      family: PL
+      tenor_offset: 2
+  pl_m2_m3_spread_seasonal:
+    type: seasonal_spread
+    title: PL M+2-M+3月差季节性
+    title_template: "PL {left_month_label}-{right_month_label}月差（{left_tenor}-{right_tenor}月）季节性"
+    left:
+      source: wind
+      family: PL
+      tenor_offset: 2
+    right:
+      source: wind
+      family: PL
+      tenor_offset: 3
 
   fei_mopj_structure:
     type: spread_structure
@@ -316,6 +469,34 @@ weekly:
       title: PDH板块
       description: PP销售端减丙烷进口成本端，近端观察M+1窗口，1/5/9观察主力合约窗口。
       charts: [pdh_margin_mplus_seasonal, pdh_margin_01_seasonal, pdh_margin_05_seasonal, pdh_margin_09_seasonal]
+    - id: pdh_structure_mto
+      title: PDH结构与MTO估值
+      description: 外盘PDH展示完整月份利润结构；MTO 09展示PP与甲醇盘面相对估值。
+      charts: [pdh_margin_structure, mto_09_seasonal]
+    - id: downstream_margin_core
+      title: 下游利润（一）
+      description: 综合利润、两种PO工艺利润和PP粉料利润共同展示核心下游利润状态。
+      charts: [downstream_profit_seasonal, po_chlorohydrin_margin_seasonal, hppo_margin_seasonal, powder_margin_seasonal]
+    - id: downstream_margin_extended
+      title: 下游利润（二）
+      description: 丙烯腈、丙烯酸、丁醇和辛醇利润展示非PP下游利润状态。
+      charts: [acrylonitrile_margin_seasonal, acrylic_acid_margin_seasonal, butanol_margin_seasonal, octanol_margin_seasonal]
+    - id: downstream_margin_other
+      title: 下游利润（三）
+      description: 酚酮、聚醚-PO价差和综合净回值补充观察下游相对估值。
+      charts: [phenol_ketone_margin_seasonal, polyether_po_spread_seasonal, comprehensive_netback_seasonal]
+    - id: propylene_futures
+      title: 丙烯期货结构
+      description: PL完整月份曲线展示丙烯期货期限结构；PP-PL原始价差只呈现结构变化，不包含加工费或收率假设。
+      charts: [pl_curve_snapshots, pp_pl_structure, pp_pl_main_month_seasonal]
+    - id: propylene_basis
+      title: 丙烯基差
+      description: 山东现货分别减去当前月、次月和第三月PL合约，并展示M至M+2基差结构。
+      charts: [propylene_basis_m_seasonal, propylene_basis_m1_seasonal, propylene_basis_m2_seasonal, propylene_basis_structure]
+    - id: propylene_calendar_spreads
+      title: 丙烯月差
+      description: 展示近月两个相邻月份价差的季节性路径。
+      charts: [pl_m1_m2_spread_seasonal, pl_m2_m3_spread_seasonal]
     - id: propane_price_spread
       title: 丙烷价格与月差
       description: 现货评估、现货-纸货差和FEI近月月差共同描述丙烷近端定价状态。
@@ -341,7 +522,7 @@ daily:
   sections:
     - id: key_curves
       title: 核心结构快照
-      charts: [fei_curve_snapshots, mopj_curve_snapshots, fei_mopj_structure, fei_cp_structure, pdh_margin_seasonal]
+      charts: [fei_curve_snapshots, mopj_curve_snapshots, pl_curve_snapshots, fei_mopj_structure, fei_cp_structure, pp_pl_structure, pdh_margin_seasonal]
     - id: seasonal_deviation
       title: 季节性偏离
       charts: [fei_seasonal, pdh_margin_seasonal, downstream_profit_seasonal]

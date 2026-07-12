@@ -1,0 +1,24 @@
+source_defaults:
+  wind: {source_label: Wind期货, unit: 元/吨, frequency: 工作日, lag_tolerance_days: 3}
+  wind_continue: {source_label: 连续/活跃合约, unit: 元/吨, frequency: 工作日, lag_tolerance_days: 3}
+  manual: {source_label: Manual外盘, unit: 美元/吨, frequency: 工作日, lag_tolerance_days: 3}
+  spot: {source_label: 现货产业链, unit: 元/吨, frequency: 工作日, lag_tolerance_days: 4}
+  basis: {source_label: 基差引擎, unit: 元/吨, frequency: 工作日, lag_tolerance_days: 4}
+  basis_formula: {source_label: 基差引擎, unit: 元/吨, frequency: 工作日, lag_tolerance_days: 4}
+  downstream: {source_label: 下游利润引擎, unit: 元/吨, frequency: 工作日, lag_tolerance_days: 4}
+  portfolios: {source_label: 预设组合, unit: 元/吨, frequency: 工作日, lag_tolerance_days: 3}
+  derived: {source_label: 派生计算, unit: 元/吨, frequency: 工作日, lag_tolerance_days: 4}
+
+rules:
+  - {source: manual, pattern: '^USDCHY$', unit: 人民币/美元}
+  - {source: portfolios, pattern: '^FEI_(MOPJ|CP|MB)_', unit: 美元/吨}
+  - {source: portfolios, pattern: '^FEI_PDH_', unit: 元/吨}
+  - {source: portfolios, pattern: '^PP_PL_', unit: 元/吨}
+  - {source: portfolios, pattern: '^MTO_', unit: 元/吨}
+  - {source: basis, pattern: '^PL_basis_', unit: 元/吨}
+  - {source: basis_formula, pattern: '^PL_basis_', unit: 元/吨}
+  - source: manual
+    pattern: '^(Kpler|港口库存|华东港口库存|丙烯港口库存)'
+    frequency: 周度
+    lag_tolerance_days: 9
+

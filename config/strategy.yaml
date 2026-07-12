@@ -17,6 +17,78 @@ strategies:
     category: PP-L
     notes: PP09 minus L09
 
+  - name: PP_PL_01_spread
+    formula: PP01 - PL01
+    enabled: true
+    category: PP-PL
+    notes: PP01 minus PL01; raw futures spread without processing-cost or yield assumptions
+
+  - name: PP_PL_02_spread
+    formula: PP02 - PL02
+    enabled: true
+    category: PP-PL
+    notes: PP02 minus PL02; raw futures spread without processing-cost or yield assumptions
+
+  - name: PP_PL_03_spread
+    formula: PP03 - PL03
+    enabled: true
+    category: PP-PL
+    notes: PP03 minus PL03; raw futures spread without processing-cost or yield assumptions
+
+  - name: PP_PL_04_spread
+    formula: PP04 - PL04
+    enabled: true
+    category: PP-PL
+    notes: PP04 minus PL04; raw futures spread without processing-cost or yield assumptions
+
+  - name: PP_PL_05_spread
+    formula: PP05 - PL05
+    enabled: true
+    category: PP-PL
+    notes: PP05 minus PL05; raw futures spread without processing-cost or yield assumptions
+
+  - name: PP_PL_06_spread
+    formula: PP06 - PL06
+    enabled: true
+    category: PP-PL
+    notes: PP06 minus PL06; raw futures spread without processing-cost or yield assumptions
+
+  - name: PP_PL_07_spread
+    formula: PP07 - PL07
+    enabled: true
+    category: PP-PL
+    notes: PP07 minus PL07; raw futures spread without processing-cost or yield assumptions
+
+  - name: PP_PL_08_spread
+    formula: PP08 - PL08
+    enabled: true
+    category: PP-PL
+    notes: PP08 minus PL08; raw futures spread without processing-cost or yield assumptions
+
+  - name: PP_PL_09_spread
+    formula: PP09 - PL09
+    enabled: true
+    category: PP-PL
+    notes: PP09 minus PL09; raw futures spread without processing-cost or yield assumptions
+
+  - name: PP_PL_10_spread
+    formula: PP10 - PL10
+    enabled: true
+    category: PP-PL
+    notes: PP10 minus PL10; raw futures spread without processing-cost or yield assumptions
+
+  - name: PP_PL_11_spread
+    formula: PP11 - PL11
+    enabled: true
+    category: PP-PL
+    notes: PP11 minus PL11; raw futures spread without processing-cost or yield assumptions
+
+  - name: PP_PL_12_spread
+    formula: PP12 - PL12
+    enabled: true
+    category: PP-PL
+    notes: PP12 minus PL12; raw futures spread without processing-cost or yield assumptions
+
   - name: Domestic_PDH_01
     formula: PP01 - 1.18 * LPG01
     enabled: true

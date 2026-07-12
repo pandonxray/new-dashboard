@@ -1,6 +1,6 @@
 import pandas as pd
 
-from src.seasonal_engine import remove_feb29, seasonal_matrix
+from src.seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
 
 
 def test_remove_feb29():
@@ -42,3 +42,15 @@ def test_remove_feb29_accepts_non_datetime_index():
     )
     out = remove_feb29(df)
     assert len(out) == 2
+
+
+def test_seasonal_stats_excludes_current_year_from_history():
+    index = pd.to_datetime(["2024-07-10", "2025-07-10", "2026-07-10"])
+    series = pd.Series([10.0, 20.0, 100.0], index=index)
+
+    stats = seasonal_stats(series, years=5)
+
+    assert stats["seasonal_percentile"] == 100.0
+    assert stats["seasonal_deviation"] == 85.0
+    assert stats["history_years"] == 2
+    assert stats["history_samples"] == 2

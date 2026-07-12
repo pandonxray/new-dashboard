@@ -197,11 +197,12 @@ def build_seasonal_chart(
     plot_index = pd.to_datetime("2001-" + matrix.index.astype(str)).to_pydatetime().tolist()
     current_year = int(clean.index.max().year)
     fig = go.Figure()
-    quantile_source = matrix.copy()
+    history_matrix = matrix.drop(columns=[current_year], errors="ignore")
+    history_year_count = int(history_matrix.shape[1])
 
-    if show_decile_band:
-        q10 = quantile_source.quantile(0.10, axis=1)
-        q90 = quantile_source.quantile(0.90, axis=1)
+    if show_decile_band and history_year_count >= 3:
+        q10 = history_matrix.quantile(0.10, axis=1)
+        q90 = history_matrix.quantile(0.90, axis=1)
         fig.add_trace(go.Scatter(x=plot_index, y=q10, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
         fig.add_trace(
             go.Scatter(
@@ -215,9 +216,9 @@ def build_seasonal_chart(
                 hoverinfo="skip",
             )
         )
-    if show_iqr:
-        q25 = quantile_source.quantile(0.25, axis=1)
-        q75 = quantile_source.quantile(0.75, axis=1)
+    if show_iqr and history_year_count >= 3:
+        q25 = history_matrix.quantile(0.25, axis=1)
+        q75 = history_matrix.quantile(0.75, axis=1)
         fig.add_trace(go.Scatter(x=plot_index, y=q25, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
         fig.add_trace(
             go.Scatter(
@@ -231,11 +232,11 @@ def build_seasonal_chart(
                 hoverinfo="skip",
             )
         )
-    if show_mean:
+    if show_mean and history_year_count >= 1:
         fig.add_trace(
             go.Scatter(
                 x=plot_index,
-                y=matrix.mean(axis=1),
+                y=history_matrix.mean(axis=1),
                 mode="lines",
                 name="历史均值",
                 line=dict(color=SEASONAL_MEAN_COLOR, width=2.5, dash="dash"),
@@ -356,7 +357,13 @@ def build_seasonal_chart(
         ticks="outside",
         tickfont=dict(size=12),
     )
-    meta.update({"mode": mode, "source_series": getattr(series, "name", "") or title})
+    meta.update(
+        {
+            "mode": mode,
+            "source_series": getattr(series, "name", "") or title,
+            "history_years": history_year_count,
+        }
+    )
     return ChartArtifact(chart_id=chart_id, title=title, fig=fig, meta=meta, source_series=meta["source_series"])
 
 
@@ -402,10 +409,10 @@ def _resolve_tenor_order(
     tenor_count: int = 12,
     reference_date: pd.Timestamp | None = None,
 ) -> list[str]:
-    if tenor_mode in {"rolling_month", "current_month", "front_month"}:
-        return _rolling_month_tenors(pd.Timestamp.today(), count=tenor_count)
-    if tenor_mode == "data_latest_month":
+    if tenor_mode in {"rolling_month", "data_latest_month", "front_month"}:
         return _rolling_month_tenors(reference_date, count=tenor_count)
+    if tenor_mode in {"current_month", "calendar_month"}:
+        return _rolling_month_tenors(pd.Timestamp.today(), count=tenor_count)
     return [_normalize_tenor(item) for item in tenors]
 
 
@@ -425,8 +432,58 @@ def _column_for_tenor(prefix: str, tenor: str, columns: pd.Index) -> str | None:
     return None
 
 
+def _latest_family_date(data: pd.DataFrame, prefix: str, tenors: list[str]) -> pd.Timestamp | None:
+    probe_tenors = list(dict.fromkeys([*[_normalize_tenor(item) for item in tenors], *[f"{month:02d}" for month in range(1, 13)]]))
+    family_columns = [
+        column
+        for tenor in probe_tenors
+        if (column := _column_for_tenor(prefix, tenor, data.columns)) is not None
+    ]
+    if not family_columns:
+        return None
+    family_frame = data[list(dict.fromkeys(family_columns))].dropna(how="all")
+    return pd.Timestamp(family_frame.index.max()) if not family_frame.empty else None
+
+
 def _snapshot_label(base_label: str, date: pd.Timestamp) -> str:
     return f"{date.year}/{date.month}/{date.day} {base_label}"
+
+
+def _structure_metrics(
+    tenors: list[str],
+    latest_values: list[float | None],
+    week_values: list[float | None] | None = None,
+) -> dict[str, Any]:
+    latest = pd.Series(latest_values, index=tenors, dtype="float64")
+    available = latest.dropna()
+    metrics: dict[str, Any] = {
+        "near_slope": np.nan,
+        "m_to_m2": np.nan,
+        "curve_high": "N/A",
+        "curve_low": "N/A",
+        "week_mean_change": np.nan,
+        "near_slope_week_change": np.nan,
+    }
+    if len(latest) >= 2 and pd.notna(latest.iloc[0]) and pd.notna(latest.iloc[1]):
+        metrics["near_slope"] = float(latest.iloc[1] - latest.iloc[0])
+    if len(latest) >= 3 and pd.notna(latest.iloc[0]) and pd.notna(latest.iloc[2]):
+        metrics["m_to_m2"] = float(latest.iloc[2] - latest.iloc[0])
+    if not available.empty:
+        high_tenor = str(available.idxmax())
+        low_tenor = str(available.idxmin())
+        metrics["curve_high"] = f"{high_tenor}月 {_format_number(available.max(), 1)}"
+        metrics["curve_low"] = f"{low_tenor}月 {_format_number(available.min(), 1)}"
+
+    if week_values is not None:
+        week = pd.Series(week_values, index=tenors, dtype="float64")
+        aligned = pd.concat([latest.rename("latest"), week.rename("week")], axis=1).dropna()
+        if not aligned.empty:
+            metrics["week_mean_change"] = float((aligned["latest"] - aligned["week"]).mean())
+        if len(week) >= 2 and all(pd.notna(value) for value in [latest.iloc[0], latest.iloc[1], week.iloc[0], week.iloc[1]]):
+            latest_slope = float(latest.iloc[1] - latest.iloc[0])
+            week_slope = float(week.iloc[1] - week.iloc[0])
+            metrics["near_slope_week_change"] = latest_slope - week_slope
+    return metrics
 
 
 def build_curve_snapshot_chart(
@@ -448,7 +505,7 @@ def build_curve_snapshot_chart(
         data.index = pd.to_datetime(data.index, errors="coerce")
         data = data[data.index.notna()]
     data = data.sort_index()
-    frame_latest_date = data.dropna(how="all").index.max() if not data.dropna(how="all").empty else None
+    frame_latest_date = _latest_family_date(data, curve_family, tenors)
     if frame_latest_date is None or pd.isna(frame_latest_date):
         return _placeholder_chart(chart_id, title or curve_family, "数据缺失/未找到序列", aspect)
 
@@ -466,6 +523,7 @@ def build_curve_snapshot_chart(
 
     fig = go.Figure()
     manifest_dates: list[str] = []
+    snapshot_values: dict[str, list[float | None]] = {}
     for offset in snapshot_offsets:
         label = str(offset.get("label", ""))
         days = int(offset.get("days", 0))
@@ -489,6 +547,7 @@ def build_curve_snapshot_chart(
                 connectgaps=False,
             )
         )
+        snapshot_values[label] = y_values
         manifest_dates.append(snap_date.date().isoformat())
 
     if not fig.data:
@@ -498,11 +557,19 @@ def build_curve_snapshot_chart(
     _apply_report_layout(fig, chart_title, aspect=aspect)
     fig.update_xaxes(title_text="", tickangle=0)
     fig.update_yaxes(title_text="value")
+    latest_values = snapshot_values.get("最新", [])
+    structure_meta = _structure_metrics(plot_tenors, latest_values, snapshot_values.get("一周前")) if latest_values else {}
     return ChartArtifact(
         chart_id=chart_id,
         title=chart_title,
         fig=fig,
-        meta={"latest_date": pd.Timestamp(latest_date).date().isoformat(), "snapshot_dates": manifest_dates, "tenor_order": plot_tenors},
+        meta={
+            "latest_date": pd.Timestamp(latest_date).date().isoformat(),
+            "snapshot_dates": manifest_dates,
+            "tenor_order": plot_tenors,
+            "structure_anchor_date": pd.Timestamp(frame_latest_date).date().isoformat(),
+            **structure_meta,
+        },
         source_series=", ".join([str(col) for col in columns if col is not None]),
     )
 
@@ -526,7 +593,7 @@ def build_spread_structure_chart(
         data.index = pd.to_datetime(data.index, errors="coerce")
         data = data[data.index.notna()]
     data = data.sort_index()
-    frame_latest_date = data.dropna(how="all").index.max() if not data.dropna(how="all").empty else None
+    frame_latest_date = _latest_family_date(data, spread_family, tenors)
     if frame_latest_date is None or pd.isna(frame_latest_date):
         return _placeholder_chart(chart_id, title or spread_family, "数据缺失/未找到序列", aspect)
 
@@ -665,11 +732,23 @@ def build_spread_structure_chart(
         legend=dict(orientation="h", yanchor="top", y=-0.18, xanchor="center", x=0.5, traceorder="normal"),
         hovermode="x unified",
     )
+    week_row = next((row for row in snapshot_rows if row.get("label") == "一周前"), None)
+    structure_meta = _structure_metrics(
+        plot_tenors,
+        latest_row["values"],
+        week_row["values"] if week_row is not None else None,
+    )
     return ChartArtifact(
         chart_id=chart_id,
         title=chart_title,
         fig=fig,
-        meta={"latest_date": pd.Timestamp(latest_date).date().isoformat(), "snapshot_dates": manifest_dates, "tenor_order": plot_tenors},
+        meta={
+            "latest_date": pd.Timestamp(latest_date).date().isoformat(),
+            "snapshot_dates": manifest_dates,
+            "tenor_order": plot_tenors,
+            "structure_anchor_date": pd.Timestamp(frame_latest_date).date().isoformat(),
+            **structure_meta,
+        },
         source_series=", ".join([str(col) for col in columns if col is not None]),
     )
 
@@ -776,6 +855,11 @@ def export_report_charts(
                 "output_path": str(file_path),
                 "status": result.status,
                 "message": result.message,
+                "unit": result.meta.get("unit"),
+                "formula": result.meta.get("formula"),
+                "source_label": result.meta.get("source_label"),
+                "frequency": result.meta.get("frequency"),
+                "lag_tolerance_days": result.meta.get("lag_tolerance_days"),
             }
         )
 

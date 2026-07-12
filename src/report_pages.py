@@ -28,6 +28,7 @@ from .chart_factory import (
     export_report_charts,
     metric_raw_snapshots,
 )
+from .metric_metadata import resolve_metric_metadata
 
 
 CF_DIB = 8
@@ -185,16 +186,67 @@ def _freshness_report(config: dict[str, Any], frames: dict[str, pd.DataFrame]) -
     metrics = _metric_series_map(config, frames)
     ref = _reference_date(metrics)
     rows: list[dict[str, Any]] = []
+    specs_by_label = {str(spec.get("label", spec.get("id", ""))): spec for spec in config.get("state_metrics", [])}
     for label, series in metrics.items():
+        spec = specs_by_label.get(label, {})
+        source_name, _ = _resolve_series(spec, frames)
+        metadata = resolve_metric_metadata(
+            str(spec.get("source", "")),
+            source_name or str(spec.get("id", label)),
+            label=label,
+        )
+        tolerance = int(metadata["lag_tolerance_days"])
         clean = pd.to_numeric(series, errors="coerce").dropna()
         if clean.empty or not isinstance(clean.index, pd.DatetimeIndex):
-            rows.append({"指标": label, "最新日期": "N/A", "滞后天数": "N/A", "数据状态": "数据缺失"})
+            rows.append(
+                {
+                    "指标": label,
+                    "数据源": metadata["source_label"],
+                    "更新频率": metadata["frequency"],
+                    "最新日期": "N/A",
+                    "滞后天数": "N/A",
+                    "允许滞后": tolerance,
+                    "数据状态": "数据缺失",
+                }
+            )
             continue
         latest = pd.Timestamp(clean.index.max())
         lag = int(max(((ref or latest).normalize() - latest.normalize()).days, 0))
-        status = "正常" if lag <= 1 else f"数据滞后{lag}天"
-        rows.append({"指标": label, "最新日期": latest.date().isoformat(), "滞后天数": lag, "数据状态": status})
+        status = "正常" if lag <= tolerance else f"数据滞后{lag}天"
+        rows.append(
+            {
+                "指标": label,
+                "数据源": metadata["source_label"],
+                "更新频率": metadata["frequency"],
+                "最新日期": latest.date().isoformat(),
+                "滞后天数": lag,
+                "允许滞后": tolerance,
+                "数据状态": status,
+            }
+        )
     return pd.DataFrame(rows)
+
+
+def _attach_metric_metadata(
+    artifact: ChartArtifact,
+    source: str,
+    metric: str,
+    title: str,
+    formula: str | None = None,
+) -> ChartArtifact:
+    metadata = resolve_metric_metadata(source, metric, label=title, formula=formula)
+    artifact.meta.update(metadata)
+    unit = str(metadata.get("unit", ""))
+    current_axis_title = str(getattr(getattr(artifact.fig.layout.yaxis, "title", None), "text", "") or "")
+    if unit:
+        if current_axis_title in {"", "value"}:
+            axis_title = unit
+        elif unit not in current_axis_title:
+            axis_title = f"{current_axis_title}（{unit}）"
+        else:
+            axis_title = current_axis_title
+        artifact.fig.update_yaxes(title_text=axis_title)
+    return artifact
 
 
 def _objective_notes(raw_metrics: dict[str, dict[str, Any]]) -> pd.DataFrame:
@@ -230,6 +282,13 @@ def _meta_strip(artifact: ChartArtifact) -> None:
         ("1Y分位", meta.get("pct_1y")),
         ("3Y分位", meta.get("pct_3y")),
         ("季节性偏离", meta.get("seasonal_deviation")),
+        ("近端斜率 M+1-M", meta.get("near_slope")),
+        ("M+2-M", meta.get("m_to_m2")),
+        ("结构高点", meta.get("curve_high")),
+        ("结构低点", meta.get("curve_low")),
+        ("较一周前曲线均变", meta.get("week_mean_change")),
+        ("近端斜率周变化", meta.get("near_slope_week_change")),
+        ("单位", meta.get("unit")),
     ]
     rendered = []
     for label, value in items:
@@ -255,6 +314,7 @@ def _chart_from_spec(
     frames: dict[str, pd.DataFrame],
     snapshot_offsets: list[dict[str, Any]],
     aspect: str,
+    structure_anchor: str = "数据最新日期",
 ) -> ChartArtifact:
     chart_type = str(spec.get("type", ""))
     title = str(spec.get("title", chart_id))
@@ -265,19 +325,23 @@ def _chart_from_spec(
         source_name, series = _resolve_series(prepared, frames)
         artifact = build_seasonal_chart(series, title=seasonal_title, chart_id=chart_id, aspect=aspect)
         artifact.source_series = source_name
-        return artifact
+        return _attach_metric_metadata(artifact, source, source_name or chart_id, seasonal_title, source_name or chart_id)
     if chart_type == "seasonal_spread":
         spread_title, series, source_name = _build_derived_spread(spec, frames)
         title = spread_title or title
         artifact = build_seasonal_chart(series, title=title, chart_id=chart_id, aspect=aspect)
         artifact.source_series = source_name
-        return artifact
+        metadata_source = str(spec.get("left", {}).get("source", "derived"))
+        return _attach_metric_metadata(artifact, metadata_source, source_name or chart_id, title, source_name or chart_id)
     if chart_type == "curve_snapshot":
-        return build_curve_snapshot_chart(
+        tenor_mode = spec.get("tenor_mode")
+        if tenor_mode in {"rolling_month", "data_latest_month", "current_month", "calendar_month"}:
+            tenor_mode = "calendar_month" if structure_anchor == "当前自然月" else "data_latest_month"
+        artifact = build_curve_snapshot_chart(
             curve_family=str(spec.get("curve_family", "")),
             display_family=spec.get("display_family"),
             tenors=[str(item) for item in spec.get("tenors", [])],
-            tenor_mode=spec.get("tenor_mode"),
+            tenor_mode=tenor_mode,
             tenor_count=int(spec.get("tenor_count", 12)),
             snapshot_offsets=snapshot_offsets,
             frame=frame,
@@ -285,12 +349,22 @@ def _chart_from_spec(
             chart_id=chart_id,
             aspect=aspect,
         )
+        return _attach_metric_metadata(
+            artifact,
+            source,
+            artifact.source_series.split(",", 1)[0].strip() or chart_id,
+            title,
+            f"{spec.get('curve_family', '')} 月份期限结构",
+        )
     if chart_type == "spread_structure":
-        return build_spread_structure_chart(
+        tenor_mode = spec.get("tenor_mode")
+        if tenor_mode in {"rolling_month", "data_latest_month", "current_month", "calendar_month"}:
+            tenor_mode = "calendar_month" if structure_anchor == "当前自然月" else "data_latest_month"
+        artifact = build_spread_structure_chart(
             spread_family=str(spec.get("spread_family", "")),
             display_family=spec.get("display_family"),
             tenors=[str(item) for item in spec.get("tenors", [])],
-            tenor_mode=spec.get("tenor_mode"),
+            tenor_mode=tenor_mode,
             tenor_count=int(spec.get("tenor_count", 12)),
             snapshot_offsets=snapshot_offsets,
             frame=frame,
@@ -298,7 +372,15 @@ def _chart_from_spec(
             chart_id=chart_id,
             aspect=aspect,
         )
-    return build_seasonal_chart(pd.Series(dtype=float), title=title, chart_id=chart_id, aspect=aspect)
+        return _attach_metric_metadata(
+            artifact,
+            source,
+            artifact.source_series.split(",", 1)[0].strip() or chart_id,
+            title,
+            f"{spec.get('spread_family', '')} 月份结构",
+        )
+    artifact = build_seasonal_chart(pd.Series(dtype=float), title=title, chart_id=chart_id, aspect=aspect)
+    return _attach_metric_metadata(artifact, source or "derived", chart_id, title, chart_id)
 
 
 def _figure_to_png_bytes(fig, aspect: str, scale: int = 2) -> bytes:
@@ -524,6 +606,16 @@ def _render_chart_card(
         },
     )
     _meta_strip(artifact)
+    metadata = artifact.meta or {}
+    if metadata.get("source_label"):
+        with st.expander("指标口径", expanded=False):
+            st.markdown(
+                f"**数据源：** {metadata.get('source_label', 'N/A')}  "
+                f"\n**单位：** {metadata.get('unit', 'N/A')}  "
+                f"\n**更新频率：** {metadata.get('frequency', 'N/A')}  "
+                f"\n**允许滞后：** {metadata.get('lag_tolerance_days', 'N/A')} 天  "
+                f"\n**计算口径：** {metadata.get('formula', artifact.source_series)}"
+            )
     if artifact.status != "ready" and artifact.message:
         st.caption(artifact.message)
     action_cols = st.columns(2)
@@ -557,6 +649,7 @@ def _build_section_artifacts(
     frames: dict[str, pd.DataFrame],
     snapshot_offsets: list[dict[str, Any]],
     aspect: str,
+    structure_anchor: str,
 ) -> list[ChartArtifact]:
     artifacts: list[ChartArtifact] = []
     for chart_id in section.get("charts", []):
@@ -564,7 +657,7 @@ def _build_section_artifacts(
         if spec is None:
             artifacts.append(build_seasonal_chart(pd.Series(dtype=float), title=f"{chart_id}: 数据缺失/未找到配置", chart_id=str(chart_id), aspect=aspect))
             continue
-        artifacts.append(_chart_from_spec(chart_id, spec, frames, snapshot_offsets, aspect))
+        artifacts.append(_chart_from_spec(chart_id, spec, frames, snapshot_offsets, aspect, structure_anchor))
     return artifacts
 
 
@@ -591,9 +684,9 @@ def _render_weekly_section(
             st.markdown("<div style='height: 1rem;'></div>", unsafe_allow_html=True)
 
 
-def _render_controls(page_type: str, workbook_path: str, on_refresh) -> tuple[str, str, bool]:
+def _render_controls(page_type: str, workbook_path: str, on_refresh) -> tuple[str, str, str, bool]:
     st.markdown(f"### {'周报出图' if page_type == 'weekly' else '日报出图'}")
-    col1, col2, col3, col4 = st.columns([1, 1, 2, 1])
+    col1, col2, col3, col4, col5 = st.columns([1, 1, 1.2, 2, 1])
     with col1:
         if st.button("刷新 Excel 数据", key=f"{page_type}_refresh_excel"):
             ok = on_refresh()
@@ -603,13 +696,19 @@ def _render_controls(page_type: str, workbook_path: str, on_refresh) -> tuple[st
     with col2:
         aspect = st.selectbox("图表比例", list(ASPECT_SIZES), key=f"{page_type}_aspect")
     with col3:
+        structure_anchor = st.selectbox(
+            "结构月份锚点",
+            ["数据最新日期", "当前自然月"],
+            key=f"{page_type}_structure_anchor",
+        )
+    with col4:
         default_dir = str(Path("outputs") / "report_charts" / page_type)
         output_dir = st.text_input("导出目录", value=default_dir, key=f"{page_type}_output_dir")
-    with col4:
+    with col5:
         export_all = st.button("导出本页所有图", key=f"{page_type}_export_all")
     last_refresh = st.session_state.get(f"{page_type}_last_refresh", "本次会话未刷新")
     st.caption(f"数据文件：{workbook_path} ｜ 最近一次刷新：{last_refresh}")
-    return output_dir, aspect, export_all
+    return output_dir, aspect, structure_anchor, export_all
 
 
 def render_report_page(
@@ -623,7 +722,7 @@ def render_report_page(
     on_refresh,
 ) -> None:
     frames = _report_frames(sources, portfolios, basis_formula_df, merged_for_formula)
-    output_dir, aspect, export_all = _render_controls(page_type, workbook_path, on_refresh)
+    output_dir, aspect, structure_anchor, export_all = _render_controls(page_type, workbook_path, on_refresh)
 
     metrics = _metric_series_map(report_config, frames)
     ref_date = _reference_date(metrics)
@@ -661,7 +760,14 @@ def render_report_page(
     snapshot_offsets = report_config.get("snapshot_offsets", [])
     for section in page_cfg.get("sections", []):
         if page_type == "weekly":
-            section_artifacts = _build_section_artifacts(section, chart_specs, frames, snapshot_offsets, aspect)
+            section_artifacts = _build_section_artifacts(
+                section,
+                chart_specs,
+                frames,
+                snapshot_offsets,
+                aspect,
+                structure_anchor,
+            )
             chart_results.extend(section_artifacts)
             _render_weekly_section(section, section_artifacts, output_dir, aspect)
             continue
@@ -675,7 +781,7 @@ def render_report_page(
             if spec is None:
                 st.info(f"{chart_id}: 数据缺失/未找到配置")
                 continue
-            artifact = _chart_from_spec(chart_id, spec, frames, snapshot_offsets, aspect)
+            artifact = _chart_from_spec(chart_id, spec, frames, snapshot_offsets, aspect, structure_anchor)
             chart_results.append(artifact)
             render_key = f"{page_type}_{section_key}_{chart_idx}_{chart_id}"
             _render_chart_card(page_type, artifact, output_dir, aspect, render_key=render_key)

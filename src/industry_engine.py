@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 import pandas as pd
@@ -32,7 +33,14 @@ RAW_ALIAS_MAP: dict[str, list[str]] = {
     "ech_shandong": ["环氧氯丙烷", "环氧氯丙烷：市场价：山东（日）"],
 }
 
-PP_POWDER_KEYWORDS = ["PP粉：", "停-PP粉："]
+POWDER_COLUMN_PATTERN = re.compile(
+    r"^(?:停-)?PP粉：(?P<grade>[^：]+)：[^：]+：(?P<region>山东|华东地区|华东)："
+)
+POWDER_GRADE_ALIASES = {"045": "45"}
+POWDER_REGION_METRICS = {
+    "山东": "PP粉料价格 · 山东 · 区域最低",
+    "华东": "PP粉料价格 · 华东 · 区域最低",
+}
 
 PROFIT_METRICS: list[IndustryMetric] = [
     IndustryMetric(
@@ -165,27 +173,67 @@ def _resolve_first_available(frame: pd.DataFrame, candidates: list[str]) -> tupl
     return pd.Series(float("nan"), index=frame.index), None
 
 
-def _build_powder_proxy(frame: pd.DataFrame) -> tuple[pd.Series, str]:
-    exact = [column for column in frame.columns if "华北粉料" in str(column) or "临沂" in str(column)]
-    if exact:
-        series = pd.to_numeric(frame[exact[0]], errors="coerce")
-        return series, f"使用列：{exact[0]}"
+def _powder_grade_sort_key(grade: str) -> tuple[int, float | str, str]:
+    try:
+        return 0, float(grade), grade
+    except ValueError:
+        return 1, grade, grade
 
-    powder_cols = [
-        column
-        for column in frame.columns
-        if any(keyword in str(column) for keyword in PP_POWDER_KEYWORDS) and "停-" not in str(column)
-    ]
-    if powder_cols:
-        series = frame[powder_cols].apply(pd.to_numeric, errors="coerce").mean(axis=1)
-        return series, "华北粉料（临沂）列缺失，改用 PP粉现货列均值代理"
 
-    fallback = [column for column in frame.columns if "PP：拉丝：市场价：华北地区（日）" in str(column)]
-    if fallback:
-        series = pd.to_numeric(frame[fallback[0]], errors="coerce")
-        return series, "华北粉料（临沂）列缺失，改用华北PP拉丝价格代理"
+def build_pp_powder_price_dashboard(spot_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    grouped_columns: dict[str, dict[str, list[str]]] = {"山东": {}, "华东": {}}
+    for column in spot_df.columns:
+        column_name = re.sub(r"__\d+$", "", str(column)).strip()
+        match = POWDER_COLUMN_PATTERN.match(column_name)
+        if match is None:
+            continue
 
-    return pd.Series(float("nan"), index=frame.index), "未找到粉料相关价格列"
+        region = "华东" if match.group("region") in {"华东", "华东地区"} else "山东"
+        raw_grade = match.group("grade").strip()
+        grade = POWDER_GRADE_ALIASES.get(raw_grade, raw_grade)
+        grouped_columns[region].setdefault(grade, []).append(str(column))
+
+    result = pd.DataFrame(index=spot_df.index)
+    metadata_rows: list[dict[str, object]] = []
+    for region in ["山东", "华东"]:
+        grade_metrics: list[str] = []
+        for grade in sorted(grouped_columns[region], key=_powder_grade_sort_key):
+            source_columns = grouped_columns[region][grade]
+            metric_name = f"PP粉料价格 · {region} · 牌号{grade}"
+            result[metric_name] = spot_df[source_columns].apply(pd.to_numeric, errors="coerce").min(axis=1)
+            grade_metrics.append(metric_name)
+
+            alias_note = "045 与 45 已合并为同一牌号；" if grade == "45" else ""
+            metadata_rows.append(
+                {
+                    "metric": metric_name,
+                    "category": "粉料价格",
+                    "formula": f"{region}牌号{grade}当日有效厂家报价的最低值",
+                    "note": (
+                        f"{alias_note}共汇总 {len(source_columns)} 条报价序列；"
+                        "“停-”列在其有历史数据的日期仍参与计算；当日全部缺失时为 NA。"
+                    ),
+                }
+            )
+
+        region_metric = POWDER_REGION_METRICS[region]
+        if grade_metrics:
+            result[region_metric] = result[grade_metrics].min(axis=1)
+            grade_text = "、".join(metric.rsplit("牌号", 1)[-1] for metric in grade_metrics)
+            note = f"覆盖牌号：{grade_text}；当日全部牌号均无报价时为 NA。"
+        else:
+            result[region_metric] = pd.Series(float("nan"), index=spot_df.index)
+            note = f"未找到{region}PP粉料报价列，当前全部日期显示 NA。"
+        metadata_rows.append(
+            {
+                "metric": region_metric,
+                "category": "粉料价格",
+                "formula": f"{region}全部牌号当日有效粉料价格的最低值",
+                "note": note,
+            }
+        )
+
+    return result, pd.DataFrame(metadata_rows)
 
 
 def _weighted_sum_strict(frame: pd.DataFrame, weights: dict[str, float]) -> pd.Series:
@@ -223,10 +271,16 @@ def build_propylene_profit_dashboard(spot_df: pd.DataFrame) -> tuple[pd.DataFram
             }
         )
 
-    powder_proxy, powder_note = _build_powder_proxy(spot_df)
-    alias_df["powder_proxy_shandong"] = powder_proxy
+    powder_prices, powder_meta = build_pp_powder_price_dashboard(spot_df)
+    alias_df["powder_proxy_shandong"] = powder_prices[POWDER_REGION_METRICS["山东"]]
+    metadata_rows.extend(powder_meta.to_dict("records"))
     metadata_rows.append(
-        {"metric": "powder_proxy_shandong", "category": "原始映射", "formula": "粉料代理价格", "note": powder_note}
+        {
+            "metric": "powder_proxy_shandong",
+            "category": "原始映射",
+            "formula": POWDER_REGION_METRICS["山东"],
+            "note": "粉料利润和粉料净回值统一使用山东区域当日有效报价最低值。",
+        }
     )
 
     constants = {
@@ -242,7 +296,7 @@ def build_propylene_profit_dashboard(spot_df: pd.DataFrame) -> tuple[pd.DataFram
     for name, value in constants.items():
         alias_df[name] = value
 
-    result = pd.DataFrame(index=spot_df.index)
+    result = powder_prices.copy()
     for metric in PROFIT_METRICS + NETBACK_METRICS:
         result[metric.name] = evaluate_formula(alias_df, metric.formula)
         metadata_rows.append(

@@ -28,6 +28,16 @@ start_dashboard.bat
 
 The packaged desktop app prefers port `8511` and will automatically move to the next available local port if it is already in use.
 
+## MCP analytics server
+
+The project includes a read-only stdio MCP server for querying the same workbook and analytics engines used by the dashboard.
+
+```powershell
+.\.venv\Scripts\python.exe .\mcp_server.py
+```
+
+Available tools include metric discovery, time-series retrieval, single-series risk and seasonality analysis, multi-series comparison, and PP powder price queries. The server automatically reloads data when the configured workbook changes. Override the workbook for a session with the `DASHBOARD_WORKBOOK_PATH` environment variable.
+
 ## Build the Windows executable
 
 Run:

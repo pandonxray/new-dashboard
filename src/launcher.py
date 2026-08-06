@@ -43,6 +43,13 @@ def _find_available_port(start: int = 8511, attempts: int = 20) -> int:
 def main() -> None:
     base_dir = _base_dir()
     os.chdir(base_dir)
+    if str(base_dir) not in sys.path:
+        sys.path.insert(0, str(base_dir))
+    os.environ["PYTHONPATH"] = (
+        str(base_dir)
+        if not os.environ.get("PYTHONPATH")
+        else str(base_dir) + os.pathsep + os.environ["PYTHONPATH"]
+    )
 
     dashboard_path = base_dir / "src" / "dashboard.py"
     port = str(_find_available_port())

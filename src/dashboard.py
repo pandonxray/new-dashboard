@@ -8,6 +8,10 @@ from html import escape
 from itertools import count
 from pathlib import Path
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -30,7 +34,7 @@ try:
         run_driver_scenarios,
     )
     from .excel_refresh import refresh_excel_workbook
-    from .industry_engine import build_propylene_profit_dashboard
+    from .industry_engine import POWDER_REGION_METRICS, build_propylene_profit_dashboard
     from .metric_metadata import resolve_metric_metadata
     from .portfolio_engine import build_portfolios
     from .chart_factory import build_seasonal_chart, build_spread_structure_chart
@@ -49,7 +53,7 @@ except ImportError:
         run_driver_scenarios,
     )
     from src.excel_refresh import refresh_excel_workbook
-    from src.industry_engine import build_propylene_profit_dashboard
+    from src.industry_engine import POWDER_REGION_METRICS, build_propylene_profit_dashboard
     from src.metric_metadata import resolve_metric_metadata
     from src.portfolio_engine import build_portfolios
     from src.chart_factory import build_seasonal_chart, build_spread_structure_chart
@@ -77,7 +81,7 @@ SOURCE_LABELS = {
     "manual": "Manual外盘",
     "spot": "现货产业链",
     "basis": "基差",
-    "downstream": "下游利润",
+    "downstream": "下游衍生指标",
 }
 SOURCE_COLORS = {
     "wind": "#6f8fa8",
@@ -799,11 +803,17 @@ def _series_groups(source_key: str, columns: list[str], downstream_meta: pd.Data
             "丙烯下游": ["丙烯酸", "丙烯腈", "正丁醇", "辛醇", "合成氨", "苯酚", "丙酮", "纯苯", "丙烯"],
             "甲醇链": ["甲醇"],
             "乙烯与汇率": ["乙烯", "汇率"],
-            "PP粉料": ["PP粉", "PP：拉丝", "停-PP粉"],
+            "PP拉丝": ["PP：拉丝"],
         }
         grouped: dict[str, list[str]] = {name: [] for name in rules}
+        grouped["PP粉料 · 山东"] = []
+        grouped["PP粉料 · 华东"] = []
         grouped["其他"] = []
         for column in columns:
+            if "PP粉" in column:
+                region_group = "PP粉料 · 华东" if "华东" in column else "PP粉料 · 山东"
+                grouped[region_group].append(column)
+                continue
             placed = False
             for group, keywords in rules.items():
                 if any(keyword in column for keyword in keywords):
@@ -2325,16 +2335,25 @@ def _render_market_view(
 
 
 def _render_downstream_board(downstream_df: pd.DataFrame, downstream_meta: pd.DataFrame) -> None:
-    _render_section_intro("Downstream", "下游利润板块", "把利润、净回值和综合指标压成一个连续工作面。")
+    _render_section_intro("Downstream", "下游指标板块", "统一查看粉料分层价格、利润、净回值和综合指标。")
     latest = downstream_df.dropna(how="all").iloc[-1]
+
+    def _format_powder_price(value: object) -> str:
+        return "NA" if pd.isna(value) else _format_metric(float(value))
+
     top = st.columns(4)
-    top[0].metric("下游综合利润", _format_metric(latest.get("下游综合利润")))
-    top[1].metric("综合净回值", _format_metric(latest.get("综合净回值")))
-    top[2].metric("PO利润-氯醇法", _format_metric(latest.get("PO利润-氯醇法")))
-    top[3].metric("丙烯腈利润", _format_metric(latest.get("丙烯腈利润")))
+    top[0].metric("山东PP粉料最低价", _format_powder_price(latest.get(POWDER_REGION_METRICS["山东"])))
+    top[1].metric("华东PP粉料最低价", _format_powder_price(latest.get(POWDER_REGION_METRICS["华东"])))
+    top[2].metric("下游综合利润", _format_metric(latest.get("下游综合利润")))
+    top[3].metric("综合净回值", _format_metric(latest.get("综合净回值")))
+
+    preferred_categories = ["粉料价格", "利润", "净回值", "综合"]
+    available_category_set = set(downstream_meta["category"].astype(str)) - {"原始映射"}
+    available_categories = [category for category in preferred_categories if category in available_category_set]
+    available_categories.extend(sorted(available_category_set - set(available_categories)))
 
     snapshot_rows: list[dict[str, object]] = []
-    for category in ["利润", "净回值", "综合"]:
+    for category in available_categories:
         meta_rows = downstream_meta[downstream_meta["category"] == category]
         for _, row in meta_rows.iterrows():
             metric_name = str(row["metric"])
@@ -2348,7 +2367,7 @@ def _render_downstream_board(downstream_df: pd.DataFrame, downstream_meta: pd.Da
         st.dataframe(pd.DataFrame(snapshot_rows), use_container_width=True, hide_index=True)
     with right:
         selection = st.columns(2)
-        category = selection[0].selectbox("利润分类", ["利润", "净回值", "综合"], key="downstream_category")
+        category = selection[0].selectbox("指标分类", available_categories, key="downstream_category")
         metric_options = downstream_meta.loc[downstream_meta["category"] == category, "metric"].tolist()
         metric_name = selection[1].selectbox("指标", metric_options, key="downstream_metric")
         formula, note = _lookup_downstream_meta(downstream_meta, metric_name)
@@ -2465,7 +2484,7 @@ def run_dashboard_app() -> None:
         return ok
 
     market_tab, downstream_tab, weekly_report_tab, daily_report_tab, data_tab = st.tabs(
-        ["市场序列", "下游利润", "周报出图", "日报出图", "数据预览"]
+        ["市场序列", "下游指标", "周报出图", "日报出图", "数据预览"]
     )
 
     with market_tab:

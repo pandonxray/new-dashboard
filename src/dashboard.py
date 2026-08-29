@@ -26,6 +26,7 @@ _PLOTLY_KEY_COUNTER = count()
 try:
     from .basis_engine import build_basis_tables
     from .data_loader import load_timeseries_from_excel
+    from .data_freshness import diagnose_metric_freshness, format_freshness_warning, latest_reference_date
     from .driver_engine import (
         build_driver_diagnostics,
         build_driver_package,
@@ -45,6 +46,7 @@ try:
 except ImportError:
     from src.basis_engine import build_basis_tables
     from src.data_loader import load_timeseries_from_excel
+    from src.data_freshness import diagnose_metric_freshness, format_freshness_warning, latest_reference_date
     from src.driver_engine import (
         build_driver_diagnostics,
         build_driver_package,
@@ -2289,6 +2291,22 @@ def _render_market_view(
     controls = _risk_controls(series)
     driver_package = build_driver_package(merged_for_formula, driver_strategy_row) if driver_strategy_row is not None else None
     _render_market_header(title, source_key, workbook_path, formula, note, series)
+    freshness_frames = {
+        "merged": merged_for_formula,
+        "portfolios": portfolios,
+    }
+    diagnostic = diagnose_metric_freshness(
+        metadata_source,
+        title,
+        series,
+        freshness_frames,
+        strategy_df=strategy_df,
+        reference_date=latest_reference_date(freshness_frames),
+        tolerance_days=int(metadata["lag_tolerance_days"]),
+    )
+    freshness_warning = format_freshness_warning(diagnostic)
+    if freshness_warning:
+        st.warning(freshness_warning)
 
     overview_tab, driver_tab, risk_tab, seasonal_tab = st.tabs(["概览", "拆解分析", "风控分析", "季节性"])
     with overview_tab:
@@ -2525,6 +2543,7 @@ def run_dashboard_app() -> None:
             portfolios,
             basis_formula_df,
             merged_for_formula,
+            strategy_df,
             REPORT_CONFIG,
             _refresh_for_report,
         )
@@ -2537,6 +2556,7 @@ def run_dashboard_app() -> None:
             portfolios,
             basis_formula_df,
             merged_for_formula,
+            strategy_df,
             REPORT_CONFIG,
             _refresh_for_report,
         )

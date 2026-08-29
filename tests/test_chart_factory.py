@@ -1,7 +1,7 @@
 import pytest
 import pandas as pd
 
-from src.chart_factory import _structure_metrics, build_curve_snapshot_chart
+from src.chart_factory import _structure_metrics, build_curve_snapshot_chart, build_seasonal_chart
 
 
 def test_structure_metrics_are_objective_and_use_week_comparison():
@@ -40,3 +40,21 @@ def test_curve_anchor_uses_family_latest_date_not_other_columns():
 
     assert artifact.meta["structure_anchor_date"] == "2026-07-11"
     assert artifact.meta["tenor_order"] == ["07", "08"]
+
+
+def test_seasonal_hover_shows_the_full_actual_date_and_value():
+    series = pd.Series(
+        [100.0, 110.0, 120.0, 130.0],
+        index=pd.to_datetime(["2025-07-30", "2025-07-31", "2026-07-30", "2026-07-31"]),
+        name="FEI09",
+    )
+
+    artifact = build_seasonal_chart(series, title="FEI09季节性", years=2)
+    current_trace = next(trace for trace in artifact.fig.data if trace.name == "2026")
+    latest_trace = next(trace for trace in artifact.fig.data if trace.name == "最新点")
+
+    assert "日期 %{customdata}" in current_trace.hovertemplate
+    assert "2026-07-31" in list(current_trace.customdata)
+    assert latest_trace.customdata == ("2026-07-31",)
+    assert artifact.fig.layout.xaxis.hoverformat == "%m-%d"
+    assert "2026-07-31 最新" in artifact.fig.layout.annotations[-1].text

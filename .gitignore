@@ -3,6 +3,7 @@ __pycache__/
 .pytest_cache/
 build/
 dist/
+.build-cache/
 outputs/
 *.log
 *.lnk

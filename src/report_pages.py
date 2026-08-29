@@ -28,7 +28,14 @@ from .chart_factory import (
     export_report_charts,
     metric_raw_snapshots,
 )
+from .data_freshness import (
+    FreshnessDiagnostic,
+    diagnose_metric_freshness,
+    format_freshness_warning,
+    latest_reference_date,
+)
 from .metric_metadata import resolve_metric_metadata
+from .static_export import configure_static_export_browser
 
 
 CF_DIB = 8
@@ -40,11 +47,13 @@ def _report_frames(
     portfolios: pd.DataFrame,
     basis_formula_df: pd.DataFrame,
     merged_for_formula: pd.DataFrame,
+    strategy_df: pd.DataFrame | None = None,
 ) -> dict[str, pd.DataFrame]:
     frames = dict(sources)
     frames["portfolios"] = portfolios
     frames["basis_formula"] = basis_formula_df
     frames["merged"] = merged_for_formula
+    frames["strategies"] = strategy_df if strategy_df is not None else pd.DataFrame()
     return frames
 
 
@@ -184,7 +193,8 @@ def _reference_date(metrics: dict[str, pd.Series]) -> pd.Timestamp | None:
 
 def _freshness_report(config: dict[str, Any], frames: dict[str, pd.DataFrame]) -> pd.DataFrame:
     metrics = _metric_series_map(config, frames)
-    ref = _reference_date(metrics)
+    ref = latest_reference_date(frames) or _reference_date(metrics)
+    strategy_df = frames.get("strategies", pd.DataFrame())
     rows: list[dict[str, Any]] = []
     specs_by_label = {str(spec.get("label", spec.get("id", ""))): spec for spec in config.get("state_metrics", [])}
     for label, series in metrics.items():
@@ -196,32 +206,33 @@ def _freshness_report(config: dict[str, Any], frames: dict[str, pd.DataFrame]) -
             label=label,
         )
         tolerance = int(metadata["lag_tolerance_days"])
-        clean = pd.to_numeric(series, errors="coerce").dropna()
-        if clean.empty or not isinstance(clean.index, pd.DatetimeIndex):
-            rows.append(
-                {
-                    "指标": label,
-                    "数据源": metadata["source_label"],
-                    "更新频率": metadata["frequency"],
-                    "最新日期": "N/A",
-                    "滞后天数": "N/A",
-                    "允许滞后": tolerance,
-                    "数据状态": "数据缺失",
-                }
-            )
-            continue
-        latest = pd.Timestamp(clean.index.max())
-        lag = int(max(((ref or latest).normalize() - latest.normalize()).days, 0))
-        status = "正常" if lag <= tolerance else f"数据滞后{lag}天"
+        diagnostic = diagnose_metric_freshness(
+            str(spec.get("source", "")),
+            source_name or str(spec.get("id", label)),
+            series,
+            frames,
+            strategy_df=strategy_df,
+            reference_date=ref,
+            tolerance_days=tolerance,
+        )
+        if diagnostic.status == "missing":
+            status = "数据缺失"
+        elif diagnostic.status == "stale":
+            status = f"数据滞后{diagnostic.lag_days}天"
+        else:
+            status = "正常"
         rows.append(
             {
                 "指标": label,
                 "数据源": metadata["source_label"],
                 "更新频率": metadata["frequency"],
-                "最新日期": latest.date().isoformat(),
-                "滞后天数": lag,
+                "最新日期": diagnostic.latest_date,
+                "滞后天数": diagnostic.lag_days if diagnostic.lag_days is not None else np.nan,
                 "允许滞后": tolerance,
                 "数据状态": status,
+                "缺失区间": diagnostic.missing_date_range or "—",
+                "缺失数据": "、".join(diagnostic.missing_inputs) or "—",
+                "原因提示": diagnostic.reason,
             }
         )
     return pd.DataFrame(rows)
@@ -247,6 +258,67 @@ def _attach_metric_metadata(
             axis_title = current_axis_title
         artifact.fig.update_yaxes(title_text=axis_title)
     return artifact
+
+
+def _attach_freshness_diagnostics(
+    artifact: ChartArtifact,
+    inputs: list[tuple[str, str, pd.Series]],
+    frames: dict[str, pd.DataFrame],
+) -> ChartArtifact:
+    reference = latest_reference_date(frames)
+    strategy_df = frames.get("strategies", pd.DataFrame())
+    diagnostics: list[FreshnessDiagnostic] = []
+    for source, metric, series in inputs:
+        metadata = resolve_metric_metadata(source, metric, label=metric)
+        diagnostics.append(
+            diagnose_metric_freshness(
+                source,
+                metric,
+                series,
+                frames,
+                strategy_df=strategy_df,
+                reference_date=reference,
+                tolerance_days=int(metadata["lag_tolerance_days"]),
+            )
+        )
+
+    problems = [item for item in diagnostics if item.status in {"stale", "missing"}]
+    artifact.meta["freshness_diagnostics"] = [item.to_dict() for item in diagnostics]
+    artifact.meta["freshness_reference_date"] = reference.date().isoformat() if reference is not None else "N/A"
+    if not problems:
+        artifact.meta["freshness_status"] = "normal"
+        artifact.meta["freshness_message"] = ""
+        return artifact
+
+    artifact.meta["freshness_status"] = "warning"
+    if len(problems) == 1:
+        artifact.meta["freshness_message"] = format_freshness_warning(problems[0])
+        return artifact
+
+    missing_inputs = list(dict.fromkeys(item for problem in problems for item in problem.missing_inputs))
+    metric_names = list(dict.fromkeys(problem.metric for problem in problems))
+    metric_text = "、".join(metric_names[:4]) + (f" 等{len(metric_names)}项" if len(metric_names) > 4 else "")
+    input_text = "、".join(missing_inputs[:8]) + (f" 等{len(missing_inputs)}项" if len(missing_inputs) > 8 else "")
+    dated = [problem.latest_date for problem in problems if problem.latest_date != "N/A"]
+    oldest = min(dated) if dated else "N/A"
+    reasons = list(dict.fromkeys(problem.reason for problem in problems))
+    artifact.meta["freshness_message"] = (
+        f"数据滞后：{metric_text} 未更新到参考日 {artifact.meta['freshness_reference_date']}；"
+        f"缺失输入 {input_text or '待核对'}，最早仅到 {oldest}。{' '.join(reasons[:2])}"
+    )
+    return artifact
+
+
+def _artifact_metric_inputs(
+    artifact: ChartArtifact,
+    source: str,
+    frame: pd.DataFrame,
+) -> list[tuple[str, str, pd.Series]]:
+    names = [name.strip() for name in str(artifact.source_series).split(",") if name.strip()]
+    inputs = [(source, name, frame[name]) for name in names if name in frame.columns]
+    if inputs:
+        return inputs
+    return [(source, artifact.source_series or artifact.chart_id, pd.Series(dtype=float))]
 
 
 def _objective_notes(raw_metrics: dict[str, dict[str, Any]]) -> pd.DataFrame:
@@ -325,14 +397,21 @@ def _chart_from_spec(
         source_name, series = _resolve_series(prepared, frames)
         artifact = build_seasonal_chart(series, title=seasonal_title, chart_id=chart_id, aspect=aspect)
         artifact.source_series = source_name
-        return _attach_metric_metadata(artifact, source, source_name or chart_id, seasonal_title, source_name or chart_id)
+        artifact = _attach_metric_metadata(artifact, source, source_name or chart_id, seasonal_title, source_name or chart_id)
+        return _attach_freshness_diagnostics(artifact, [(source, source_name or chart_id, series)], frames)
     if chart_type == "seasonal_spread":
         spread_title, series, source_name = _build_derived_spread(spec, frames)
         title = spread_title or title
         artifact = build_seasonal_chart(series, title=title, chart_id=chart_id, aspect=aspect)
         artifact.source_series = source_name
         metadata_source = str(spec.get("left", {}).get("source", "derived"))
-        return _attach_metric_metadata(artifact, metadata_source, source_name or chart_id, title, source_name or chart_id)
+        artifact = _attach_metric_metadata(artifact, metadata_source, source_name or chart_id, title, source_name or chart_id)
+        leg_inputs: list[tuple[str, str, pd.Series]] = []
+        for leg_key in ("left", "right"):
+            leg = spec.get(leg_key, {})
+            leg_name, leg_series, _ = _resolve_leg_series(leg, frames)
+            leg_inputs.append((str(leg.get("source", "derived")), leg_name or f"{chart_id}_{leg_key}", leg_series))
+        return _attach_freshness_diagnostics(artifact, leg_inputs, frames)
     if chart_type == "curve_snapshot":
         tenor_mode = spec.get("tenor_mode")
         if tenor_mode in {"rolling_month", "data_latest_month", "current_month", "calendar_month"}:
@@ -349,13 +428,14 @@ def _chart_from_spec(
             chart_id=chart_id,
             aspect=aspect,
         )
-        return _attach_metric_metadata(
+        artifact = _attach_metric_metadata(
             artifact,
             source,
             artifact.source_series.split(",", 1)[0].strip() or chart_id,
             title,
             f"{spec.get('curve_family', '')} 月份期限结构",
         )
+        return _attach_freshness_diagnostics(artifact, _artifact_metric_inputs(artifact, source, frame), frames)
     if chart_type == "spread_structure":
         tenor_mode = spec.get("tenor_mode")
         if tenor_mode in {"rolling_month", "data_latest_month", "current_month", "calendar_month"}:
@@ -372,22 +452,29 @@ def _chart_from_spec(
             chart_id=chart_id,
             aspect=aspect,
         )
-        return _attach_metric_metadata(
+        artifact = _attach_metric_metadata(
             artifact,
             source,
             artifact.source_series.split(",", 1)[0].strip() or chart_id,
             title,
             f"{spec.get('spread_family', '')} 月份结构",
         )
+        return _attach_freshness_diagnostics(artifact, _artifact_metric_inputs(artifact, source, frame), frames)
     artifact = build_seasonal_chart(pd.Series(dtype=float), title=title, chart_id=chart_id, aspect=aspect)
-    return _attach_metric_metadata(artifact, source or "derived", chart_id, title, chart_id)
+    artifact = _attach_metric_metadata(artifact, source or "derived", chart_id, title, chart_id)
+    return _attach_freshness_diagnostics(artifact, [(source or "derived", chart_id, pd.Series(dtype=float))], frames)
 
 
 def _figure_to_png_bytes(fig, aspect: str, scale: int = 2) -> bytes:
     width, height = ASPECT_SIZES.get(aspect, ASPECT_SIZES["PPT 16:9"])
     layout_width = int(fig.layout.width or width)
     layout_height = int(fig.layout.height or height)
-    return fig.to_image(format="png", width=layout_width, height=layout_height, scale=scale)
+    browser_path = configure_static_export_browser()
+    try:
+        return fig.to_image(format="png", width=layout_width, height=layout_height, scale=scale)
+    except Exception as exc:
+        browser_label = str(browser_path) if browser_path else "未找到内置渲染浏览器"
+        raise RuntimeError(f"静态图片渲染失败（浏览器：{browser_label}）") from exc
 
 
 def _copy_image_to_windows_clipboard(image: Image.Image) -> None:
@@ -588,8 +675,11 @@ def _render_chart_card(
 ) -> None:
     width, height = ASPECT_SIZES.get(aspect, ASPECT_SIZES["PPT 16:9"])
     element_key = render_key or f"{page_type}_{artifact.chart_id}"
+    metadata = artifact.meta or {}
     if label:
         st.caption(label)
+    if metadata.get("freshness_status") == "warning" and metadata.get("freshness_message"):
+        st.warning(str(metadata["freshness_message"]))
     st.plotly_chart(
         artifact.fig,
         use_container_width=True,
@@ -606,7 +696,26 @@ def _render_chart_card(
         },
     )
     _meta_strip(artifact)
-    metadata = artifact.meta or {}
+    diagnostics = [item for item in metadata.get("freshness_diagnostics", []) if item.get("status") in {"stale", "missing"}]
+    if diagnostics:
+        with st.expander("数据缺口明细", expanded=False):
+            detail_rows = []
+            for item in diagnostics:
+                dependencies = "；".join(
+                    f"{name}: {date}" for name, date in item.get("dependency_latest", {}).items()
+                )
+                detail_rows.append(
+                    {
+                        "序列": item.get("metric", ""),
+                        "最新日期": item.get("latest_date", "N/A"),
+                        "参考日期": item.get("reference_date", "N/A"),
+                        "缺失区间": item.get("missing_date_range", "") or "—",
+                        "缺失输入": "、".join(item.get("missing_inputs", [])) or "—",
+                        "依赖最新日期": dependencies or "—",
+                        "原因": item.get("reason", ""),
+                    }
+                )
+            st.dataframe(pd.DataFrame(detail_rows), use_container_width=True, hide_index=True)
     if metadata.get("source_label"):
         with st.expander("指标口径", expanded=False):
             st.markdown(
@@ -718,10 +827,11 @@ def render_report_page(
     portfolios: pd.DataFrame,
     basis_formula_df: pd.DataFrame,
     merged_for_formula: pd.DataFrame,
+    strategy_df: pd.DataFrame,
     report_config: dict[str, Any],
     on_refresh,
 ) -> None:
-    frames = _report_frames(sources, portfolios, basis_formula_df, merged_for_formula)
+    frames = _report_frames(sources, portfolios, basis_formula_df, merged_for_formula, strategy_df)
     output_dir, aspect, structure_anchor, export_all = _render_controls(page_type, workbook_path, on_refresh)
 
     metrics = _metric_series_map(report_config, frames)

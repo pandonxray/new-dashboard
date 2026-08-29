@@ -240,6 +240,8 @@ def build_seasonal_chart(
                 mode="lines",
                 name="历史均值",
                 line=dict(color=SEASONAL_MEAN_COLOR, width=2.5, dash="dash"),
+                customdata=[str(key) for key in matrix.index],
+                hovertemplate="日期 %{customdata}<br>历史均值: %{y:,.2f}<extra></extra>",
             )
         )
 
@@ -258,6 +260,8 @@ def build_seasonal_chart(
                     name=str(year_int),
                     line=dict(color=SEASONAL_CURRENT_COLOR, width=4.6),
                     connectgaps=False,
+                    customdata=[f"{year_int}-{key}" for key in matrix.index],
+                    hovertemplate=f"日期 %{{customdata}}<br>{year_int}: %{{y:,.2f}}<extra></extra>",
                 )
             )
         else:
@@ -270,6 +274,8 @@ def build_seasonal_chart(
                     line=dict(color=HISTORY_COLORS[history_index % len(HISTORY_COLORS)], width=2.6),
                     opacity=0.86,
                     connectgaps=False,
+                    customdata=[f"{year_int}-{key}" for key in matrix.index],
+                    hovertemplate=f"日期 %{{customdata}}<br>{year_int}: %{{y:,.2f}}<extra></extra>",
                 )
             )
             history_index += 1
@@ -287,13 +293,15 @@ def build_seasonal_chart(
                 name="最新点",
                 marker=dict(color=SEASONAL_CURRENT_COLOR, size=13, line=dict(color="white", width=2)),
                 showlegend=False,
+                customdata=[latest_date.date().isoformat()],
+                hovertemplate="日期 %{customdata}<br>最新值: %{y:,.2f}<extra></extra>",
             )
         )
         if current_values is not None:
             fig.add_annotation(
                 x=latest_x,
                 y=float(clean.iloc[-1]),
-                text=f"{current_year} 最新 {_format_number(float(clean.iloc[-1]), 1)}",
+                text=f"{latest_date.date().isoformat()} 最新 {_format_number(float(clean.iloc[-1]), 1)}",
                 showarrow=True,
                 arrowhead=2,
                 arrowsize=0.8,
@@ -336,9 +344,11 @@ def build_seasonal_chart(
             itemwidth=30,
         ),
         hovermode="x unified",
+        hoverlabel=dict(namelength=-1),
     )
     fig.update_xaxes(
         tickformat="%b",
+        hoverformat="%m-%d",
         dtick="M1",
         title_text="",
         range=[pd.Timestamp("2001-01-01").to_pydatetime(), pd.Timestamp("2001-12-31").to_pydatetime()],

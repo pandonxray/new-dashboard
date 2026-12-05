@@ -36,7 +36,7 @@ try:
     )
     from .research_workbench import render_series_view, render_workbench, select_polymer_weight, show_research_chart
     from .monthly_research import strategy_month
-    from .research_charts import history_chart
+    from .research_charts import history_chart, research_chart
     from .industry_engine import POWDER_REGION_METRICS
     from .metric_metadata import resolve_metric_metadata
     from .portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_label, polymer_mopj_strategies
@@ -58,7 +58,7 @@ except ImportError:
     )
     from src.research_workbench import render_series_view, render_workbench, select_polymer_weight, show_research_chart
     from src.monthly_research import strategy_month
-    from src.research_charts import history_chart
+    from src.research_charts import history_chart, research_chart
     from src.industry_engine import POWDER_REGION_METRICS
     from src.metric_metadata import resolve_metric_metadata
     from src.portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_label, polymer_mopj_strategies
@@ -199,6 +199,19 @@ def _inject_theme() -> None:
         .desk-mark i:nth-child(3) { height: 24px; background: #c5e7fe; }
         .desk-source { color: #d6edf8; font-size: .8rem; overflow-wrap: anywhere; }
         .desk-source b { color: #fff; font-weight: 600; }
+        .quote-strip { display:grid; grid-template-columns:minmax(12rem,2fr) repeat(3,minmax(6rem,1fr));
+            align-items:center; gap:.65rem 1.25rem; background:white; border:1px solid var(--line);
+            border-left:4px solid var(--accent); border-radius:8px; padding:.7rem 1.05rem; }
+        .quote-strip h2 { margin:0; padding:0; font-size:1.15rem; line-height:1.4; overflow-wrap:anywhere; }
+        .quote-strip span,.quote-strip summary { color:var(--muted); font-size:.77rem; }
+        .quote-strip span { display:block; }
+        .quote-strip summary { cursor:pointer; }
+        .quote-strip p { margin:.3rem 0 0; font-size:.82rem; }
+        .quote-strip strong,.quote-strip b,.quote-strip time { font-variant-numeric:tabular-nums; white-space:nowrap; }
+        .quote-strip strong { font-size:1.4rem; color:var(--ink); }
+        .report-meta-strip { display:flex; flex-wrap:wrap; gap:.35rem 1rem; padding:.5rem .8rem;
+            border-left:2px solid #a4cde1; color:var(--ink); font-size:.82rem; font-variant-numeric:tabular-nums; }
+        .report-meta-strip b { color:var(--muted); font-weight:500; margin-right:.25em; }
         .st-key-research_page [role="radiogroup"], [class*="st-key-wb_view_"] [role="radiogroup"],
         .st-key-wb_spot_view [role="radiogroup"] { display: flex; flex-wrap: wrap; gap: .22rem;
             align-items: stretch; padding: .3rem; background: white; border-radius: 9px; border: 1px solid var(--line); }
@@ -243,6 +256,13 @@ def _inject_theme() -> None:
         .signal-pill.hot { color: #884c2e; background: #faeade; }
         .signal-pill.cool { color: #276653; background: #ddeee7; }
         @media (max-width: 720px) {
+            .quote-strip { grid-template-columns:repeat(3,minmax(0,1fr)); gap:.4rem; padding:.65rem; }
+            .quote-strip .quote-name { grid-column:1/-1; }
+            .quote-strip strong { font-size:1.15rem; }
+            .quote-strip time { font-size:.78rem; }
+            .st-key-research_page [role="radiogroup"] { display:grid; grid-template-columns:repeat(4,1fr); gap:.12rem; }
+            .st-key-research_page [role="radiogroup"] label { justify-content:center; }
+            .st-key-research_page [role="radiogroup"] label p { font-size:.76rem; white-space:nowrap; }
             .block-container { padding-inline: .7rem; }
             .desk-header { padding: .8rem 1rem; gap: .5rem; }
             .hero-grid { grid-template-columns: 1fr; }
@@ -883,8 +903,8 @@ def _render_market_header(title: str, source_key: str, workbook_path: str, formu
     _render_formula_box(formula, note)
 
 
-def _render_risk_section(series: pd.Series, controls: dict[str, float]) -> None:
-    _render_section_intro("Risk", "风险与定位", "把绝对值、分位、波动和尾部风险收在同一组判断里。")
+def _render_risk_section(series: pd.Series, controls: dict[str, float], unit: str) -> None:
+    st.subheader("风险与定位")
     risk_cfg = {
         "percentile_windows": sorted(set(METRIC_CONFIG.get("risk", {}).get("percentile_windows", []) + [int(controls["percentile_window"])])),
         "zscore_windows": sorted(set(METRIC_CONFIG.get("risk", {}).get("zscore_windows", []) + [int(controls["zscore_window"])])),
@@ -903,6 +923,9 @@ def _render_risk_section(series: pd.Series, controls: dict[str, float]) -> None:
         int(controls["var_horizon"]),
         float(controls["var_confidence"]),
     )
+    relative = return_basis == "pct_change"
+    risk_style = "ratio_pct" if relative else "number"
+    risk_unit = "%" if relative else unit
 
     top = st.columns(4)
     top[0].metric("当前值", _format_metric(report["current_value"]))
@@ -915,23 +938,23 @@ def _render_risk_section(series: pd.Series, controls: dict[str, float]) -> None:
     middle[1].metric("输入值全历史百分位", _format_metric(custom_percentile_all, style="percentile"))
     middle[2].metric("输入值窗口百分位", _format_metric(custom_percentile_window, style="percentile"))
     middle[3].metric("输入值ZScore", _format_metric(custom_zscore))
-    middle[4].metric("收益口径", return_basis)
+    middle[4].metric("变动口径", "百分比收益" if relative else "绝对变动")
 
     lower = st.columns(2)
-    lower[0].metric(f"VaR ({int(controls['var_horizon'])}D, {controls['var_confidence']:.1%})", _format_metric(custom_var))
-    lower[1].metric(f"ES ({int(controls['var_horizon'])}D, {controls['var_confidence']:.1%})", _format_metric(custom_es))
+    lower[0].metric(f"VaR ({int(controls['var_horizon'])}D, {controls['var_confidence']:.1%}) · {risk_unit}", _format_metric(custom_var, risk_style))
+    lower[1].metric(f"ES ({int(controls['var_horizon'])}D, {controls['var_confidence']:.1%}) · {risk_unit}", _format_metric(custom_es, risk_style))
 
     col1, col2 = st.columns(2)
     with col1:
         _render_metric_table("滚动百分位", {f"{k}日": v for k, v in report["window_percentiles"].items()}, style="percentile")
         _render_metric_table("滚动ZScore", {f"{k}日": v for k, v in report["zscores"].items()})
     with col2:
-        _render_metric_table("历史VaR", report["var"])
-        _render_metric_table("历史ES", report["es"])
+        _render_metric_table(f"历史 VaR（{risk_unit}）", report["var"], risk_style)
+        _render_metric_table(f"历史 ES（{risk_unit}）", report["es"], risk_style)
 
     bottom_left, bottom_right = st.columns(2)
     with bottom_left:
-        _render_metric_table("年化波动率", {f"{k}日": v for k, v in report["volatility"].items()}, style="ratio_pct")
+        _render_metric_table(f"年化波动（{risk_unit}）", {f"{k}日": v for k, v in report["volatility"].items()}, risk_style)
     with bottom_right:
         mdd = {("全历史" if k == "full" else f"{k}日"): v for k, v in report["max_drawdown"].items()}
         _render_metric_table("最大回撤", mdd, style="ratio_pct")
@@ -1227,7 +1250,6 @@ def _build_lunar_seasonal_matrix(series: pd.Series, years: int) -> tuple[pd.Data
     matrix = raw.groupby(["axis_key", "year"])["value"].last().unstack("year")
     matrix = matrix.reindex(axis_meta.index)
     matrix.index = axis_meta["axis_label"].tolist()
-    matrix = matrix.interpolate(method="linear", limit_area="inside")
     axis_meta = axis_meta.copy()
     axis_meta["axis_label"] = matrix.index
     return matrix, axis_meta.reset_index(drop=True)
@@ -1287,6 +1309,8 @@ def _render_lunar_seasonality_section(series: pd.Series, title: str, years: int)
     if matrix.empty:
         st.info("当前样本不足，暂时无法生成农历季节图。")
         return
+    observed = matrix.notna()
+    matrix = matrix.interpolate(method="linear", limit_area="inside")
 
     clean = _clean_datetime_series(series)
     if clean.empty:
@@ -1323,6 +1347,8 @@ def _render_lunar_seasonality_section(series: pd.Series, title: str, years: int)
         fig.add_trace(go.Scatter(
             x=x_values, y=matrix[year], mode="lines", name=str(year), legendgroup=str(year), legendrank=lag,
             line=comparison_line(lag, lag == 0, seasonal=True), connectgaps=False,
+            text=np.where(observed[year], "实际报价", "线性插值（当日无报价）"),
+            hovertemplate="%{x}<br>%{text}　%{y:,.2f}<extra>%{fullData.name}</extra>",
         ))
 
     row = matrix.loc[latest_axis_label].dropna() if latest_axis_label in matrix.index else pd.Series(dtype=float)
@@ -1959,8 +1985,6 @@ def _render_market_view(
             st.markdown('<div class="section-chip">组合对齐数据</div>', unsafe_allow_html=True)
             st.dataframe(combo_frame.tail(120), use_container_width=True)
 
-        _render_risk_section(series, controls)
-
     with driver_tab:
         if driver_package is None:
             st.info("当前视图没有可自动拆解的驱动配置。预设组合会优先支持这部分分析。")
@@ -1968,7 +1992,7 @@ def _render_market_view(
             _render_driver_analysis(driver_package)
 
     with risk_tab:
-        _render_risk_section(series, controls)
+        _render_risk_section(series, controls, "组合单位" if combo_frame is not None else metadata["unit"])
     with seasonal_tab:
         _render_seasonality_section_soft(series, title, metadata["unit"])
 
@@ -2038,12 +2062,23 @@ def _render_downstream_board(downstream_df: pd.DataFrame, downstream_meta: pd.Da
     formula, note = _lookup_downstream_meta(downstream_meta, metric_name)
     view = st.radio("分析视图", ["季节性", "历史走势", "同类对比"], horizontal=True, key="downstream_view")
     if view == "同类对比":
-        compare_frame = downstream_df[metric_options].dropna(how="all").tail(180)
+        compare_frame = downstream_df.loc[:cutoff, metric_options].dropna(how="all").tail(180).dropna(axis=1, how="all")
         if not compare_frame.empty and len(compare_frame) > 1:
-            normalized = compare_frame.divide(compare_frame.iloc[0]).multiply(100)
-            fig = px.line(normalized, title=f"{category} 近180日相对路径（起点=100）", template=PLOT_TEMPLATE)
-            _apply_plot_style(fig, f"{category} 近180日相对路径（起点=100）")
-            st.plotly_chart(fig, use_container_width=True, key=f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}")
+            modes = ["较期初变化", "实际值"]
+            if compare_frame.min().gt(0).all():
+                modes.append("起点为100")
+            basis = st.radio("对比口径", modes, horizontal=True, key=f"downstream_compare_{category}")
+            lines = []
+            for name in compare_frame:
+                values = compare_frame[name].dropna()
+                if basis == "较期初变化":
+                    values = values - values.iloc[0]
+                elif basis == "起点为100":
+                    values = values / values.iloc[0] * 100
+                lines.append((name, values, pd.Series(values.index, index=values.index)))
+            chart = research_chart(f"{category} · {basis}", lines, "指数" if basis == "起点为100" else "元/吨",
+                                   workbook.name, cutoff, "最近180个有报价日 · 各指标以窗口内首个有效报价为起点")
+            show_research_chart(chart, workbook, "downstream_compare")
         else:
             st.info("同类对比至少需要两个有效观察日。")
     else:

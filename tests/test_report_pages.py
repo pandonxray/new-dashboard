@@ -68,3 +68,20 @@ def test_section_render_failure_is_not_reported_as_copied(monkeypatch):
     assert not ok
     assert "renderer unavailable" in message
     assert copies == []
+
+
+def test_dynamic_month_uses_latest_family_quote_across_year_boundary():
+    from src.report_pages import _build_derived_spread, _prepare_seasonal_spec, _seasonal_anchor
+
+    dates = pd.to_datetime(["2025-12-30", "2026-01-06"])
+    frame = pd.DataFrame({"PL12": [60., None], "PL01": [50., None], "PP01": [62., 63.]}, index=dates)
+    frames = {"wind": frame}
+    metric = {"source": "wind", "dynamic_tenor": {"offset": 1}, "candidate_templates": ["PL{tenor}"]}
+    anchor = _seasonal_anchor(metric, frames, "数据最新日期")
+    assert anchor == dates[0] and _prepare_seasonal_spec(metric, anchor)[0]["candidates"] == ["PL01"]
+
+    spec = {"left": {"source": "wind", "family": "PL", "tenor_offset": 0},
+            "right": {"source": "wind", "family": "PL", "tenor_offset": 1}}
+    anchor = _seasonal_anchor(spec, frames, "数据最新日期")
+    _, series, source = _build_derived_spread(spec, frames, anchor)
+    assert source == "PL12-PL01" and series.dropna().tolist() == [10.]

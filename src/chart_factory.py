@@ -306,12 +306,14 @@ def build_seasonal_chart(
         group = str(year_int)
         lag = current_year - year_int
         line = comparison_line(lag, lag == 0, seasonal=True)
+        observed = seasonal_source.loc[seasonal_source.index.year == year_int]
+        quoted_days = set(observed.index.strftime("%m-%d"))
         fig.add_trace(go.Scatter(
             x=plot_index, y=matrix[year], mode="lines", name=group, legendgroup=group, legendrank=lag,
             line=line, connectgaps=False, customdata=[f"{year_int}-{key}" for key in matrix.index],
-            hovertemplate=f"日期 %{{customdata}}<br>{year_int}: %{{y:,.2f}}<extra></extra>",
+            text=["实际报价" if key in quoted_days else "线性插值（当日无报价）" for key in matrix.index],
+            hovertemplate=f"日期 %{{customdata}}<br>%{{text}}　%{{y:,.2f}}<extra>{year_int}</extra>",
         ))
-        observed = seasonal_source.loc[seasonal_source.index.year == year_int]
         if not observed.empty:
             last = observed.index[-1]
             ends.append(CurveEnd(last.replace(year=2001), last, float(observed.iloc[-1]), line["color"], lag == 0, group))

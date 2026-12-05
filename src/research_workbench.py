@@ -1,3 +1,4 @@
+from html import escape
 from pathlib import Path
 
 import pandas as pd
@@ -73,11 +74,12 @@ def render_series_view(clean, title, unit, workbook, cutoff, formula, view, scop
         years = sorted(set(clean.index.year), reverse=True)
         prior = st.session_state.get(f"{scope}_preferred_years", years[:5])
         defaults = [y for y in prior if y in years] or (years[:5] if prior else [])
-        selected = st.multiselect("季节性对比年份", years, default=defaults,
-                                  key=f"{scope}_years_" + "_".join(map(str, years)))
+        with st.expander("选择对照年份与参考带"):
+            selected = st.multiselect("季节性对比年份", years, default=defaults,
+                                      key=f"{scope}_years_" + "_".join(map(str, years)))
+            reference = st.checkbox("显示往年同旬参考", value=True, key=f"{scope}_season_reference",
+                help="每月按上、中、下旬分组。先取各年当旬有效观察值的中位数，再对往年等权取中位数和25%–75%区间。每旬至少需要三个可见对照年。")
         st.session_state[f"{scope}_preferred_years"] = selected
-        reference = st.checkbox("显示往年同旬参考", value=True, key=f"{scope}_season_reference",
-            help="每月按上、中、下旬分组。先取各年当旬有效观察值的中位数，再对往年等权取中位数和25%–75%区间。每旬至少需要三个可见对照年。")
         if selected:
             show_research_chart(season_chart(clean, selected, title, unit, source, cutoff, formula, reference),
                                 workbook, f"{scope}_season")
@@ -88,13 +90,19 @@ def render_series_view(clean, title, unit, workbook, cutoff, formula, view, scop
 
 
 def _quote_summary(clean, title, unit, formula):
-    st.subheader(title)
-    if not clean.empty:
-        cols = st.columns([1.2, 1, 1])
-        cols[0].metric(f"最近报价 · {unit}", f"{clean.iloc[-1]:,.2f}")
-        cols[1].metric(f"较上一有价日 · {unit}", f"{clean.diff().iloc[-1]:+,.2f}" if len(clean) > 1 else "—")
-        cols[2].metric("实际报价日", clean.index[-1].strftime("%Y-%m-%d"))
-    st.caption(formula)
+    if clean.empty:
+        st.subheader(title)
+        st.caption(formula)
+        return
+    change = f"{clean.iloc[-1] - clean.iloc[-2]:+,.2f}" if len(clean) > 1 else "—"
+    st.html(f"""
+        <section class="quote-strip">
+            <div class="quote-name"><h2>{escape(title)}</h2>
+                <details><summary>计算口径</summary><p>{escape(formula)}</p></details></div>
+            <div><span>最近报价 · {escape(unit)}</span><strong>{clean.iloc[-1]:,.2f}</strong></div>
+            <div><span>较上一有价日</span><b>{change}</b></div>
+            <div><span>实际报价日</span><time>{clean.index[-1]:%Y-%m-%d}</time></div>
+        </section>""")
 
 
 def _market_comparison(sources, families, first, second, product, unit, workbook, cutoff):
@@ -199,9 +207,11 @@ def render_workbench(page, workbook, sources, portfolios, strategies, downstream
     clean = series.loc[:pd.Timestamp(cutoff)].dropna()
     _quote_summary(clean, title, unit, formula)
     views = ["逐月结构", "结构变化", "历史走势", "季节性"]
+    view_key = f"wb_view_{page}"
     if page == "品种行情" and mode == "自定义两月价差":
-        views.append("跨品种对照")
-    view = st.radio("分析视图", views, horizontal=True, key=f"wb_view_{page}", label_visibility="collapsed")
+        views = ["历史走势", "季节性", "跨品种对照", "品种全合约结构", "品种全合约结构变化"]
+        view_key = "wb_view_market_spread"
+    view = st.radio("分析视图", views, horizontal=True, key=view_key, label_visibility="collapsed")
     if view in ("历史走势", "季节性"):
         render_series_view(clean, title, unit, workbook, cutoff, formula, view)
         return
@@ -209,9 +219,10 @@ def render_workbench(page, workbook, sources, portfolios, strategies, downstream
         _market_comparison(sources, families, first, second, product, unit, workbook, cutoff)
         return
     snapshots = curve_snapshots(frame, cutoff)
-    periods = st.multiselect("曲线比较日", SNAPSHOTS, default=list(SNAPSHOTS), key="wb_offsets")
-    st.caption("1、3 日按有报价的观察日计。周、月从最新报价日回溯，节假日取目标日及之前最近报价。")
-    change = view == "结构变化"
+    with st.expander("选择曲线比较日"):
+        periods = st.multiselect("曲线比较日", SNAPSHOTS, default=list(SNAPSHOTS), key="wb_offsets")
+        st.caption("1、3 日按有报价的观察日计。周、月从最新报价日回溯，节假日取目标日及之前最近报价。")
+    change = view in ("结构变化", "品种全合约结构变化")
     show_research_chart(structure_chart(snapshots, periods, change, curve_title, unit, Path(workbook).name, cutoff),
                         workbook, "curve")
     if snapshots:

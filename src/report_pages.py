@@ -7,7 +7,9 @@ import subprocess
 import sys
 import time
 import tempfile
+import textwrap
 from datetime import datetime
+from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -244,9 +246,29 @@ def _attach_metric_metadata(
     metric: str,
     title: str,
     formula: str | None = None,
+    frame: pd.DataFrame | None = None,
 ) -> ChartArtifact:
     metadata = resolve_metric_metadata(source, metric, label=title, formula=formula)
+    if frame is not None:
+        derived_metadata = frame.attrs.get("metric_metadata", {}).get(metric, {})
+        for field in ("formula", "source_notes", "input_fields", "quality_warning"):
+            if derived_metadata.get(field):
+                metadata[field] = derived_metadata[field]
     artifact.meta.update(metadata)
+    if metadata.get("quality_warning"):
+        artifact.fig.update_layout(margin=dict(b=max(int(artifact.fig.layout.margin.b or 0), 150)))
+        artifact.fig.add_annotation(
+            text="<br>".join(escape(line) for line in textwrap.wrap(str(metadata["quality_warning"]), width=64)),
+            x=0,
+            y=-0.20,
+            xref="paper",
+            yref="paper",
+            xanchor="left",
+            yanchor="top",
+            showarrow=False,
+            align="left",
+            font=dict(size=11, color="#8b5c27"),
+        )
     unit = str(metadata.get("unit", ""))
     current_axis_title = str(getattr(getattr(artifact.fig.layout.yaxis, "title", None), "text", "") or "")
     if unit:
@@ -397,7 +419,7 @@ def _chart_from_spec(
         source_name, series = _resolve_series(prepared, frames)
         artifact = build_seasonal_chart(series, title=seasonal_title, chart_id=chart_id, aspect=aspect)
         artifact.source_series = source_name
-        artifact = _attach_metric_metadata(artifact, source, source_name or chart_id, seasonal_title, source_name or chart_id)
+        artifact = _attach_metric_metadata(artifact, source, source_name or chart_id, seasonal_title, source_name or chart_id, frame=frame)
         return _attach_freshness_diagnostics(artifact, [(source, source_name or chart_id, series)], frames)
     if chart_type == "seasonal_spread":
         spread_title, series, source_name = _build_derived_spread(spec, frames)
@@ -564,6 +586,8 @@ try {{
 
 
 def _copy_artifact_to_clipboard(artifact: ChartArtifact, aspect: str) -> tuple[bool, str]:
+    if artifact.status != "ready" or not artifact.fig.data:
+        return False, f"未复制：{artifact.title} 没有有效数据。"
     try:
         png_bytes = _figure_to_png_bytes(artifact.fig, aspect=aspect, scale=2)
         image = Image.open(io.BytesIO(png_bytes))
@@ -615,7 +639,6 @@ def _build_section_contact_sheet(
     canvas = Image.new("RGB", (width, height), "#ffffff")
     draw = ImageDraw.Draw(canvas)
     title_font = _font(42, bold=True)
-    note_font = _font(23)
     label_font = _font(22, bold=True)
 
     margin = 56
@@ -646,21 +669,26 @@ def _build_section_contact_sheet(
             image = Image.open(io.BytesIO(png_bytes))
             _paste_fit(canvas, image, (x0 + 16, y0 + 56, x1 - 16, y1 - 14))
         except Exception as exc:
-            draw.text((x0 + 24, y0 + 72), f"图表生成失败：{exc}", fill="#a05b4f", font=note_font)
+            raise RuntimeError(f"{artifact.title} 静态图片渲染失败：{exc}") from exc
 
     return canvas
 
 
 def _copy_section_to_clipboard(artifacts: list[ChartArtifact], section: dict[str, Any], aspect: str) -> tuple[bool, str]:
+    ready_artifacts = [artifact for artifact in artifacts if artifact.status == "ready" and artifact.fig.data]
+    if not ready_artifacts:
+        return False, "本板块没有有效图表，未复制。"
     try:
         image = _build_section_contact_sheet(
-            artifacts,
+            ready_artifacts,
             str(section.get("title", section.get("id", "板块"))),
             str(section.get("description", "")),
             aspect,
         )
         _copy_image_to_windows_clipboard(image)
-        return True, f"已复制板块：{section.get('title', section.get('id', ''))}"
+        skipped = len(artifacts) - len(ready_artifacts)
+        suffix = f"，跳过 {skipped} 张缺图" if skipped else ""
+        return True, f"已复制板块：{section.get('title', section.get('id', ''))}（{len(ready_artifacts)} 张有效图{suffix}）"
     except Exception as exc:
         return False, f"复制板块失败：{exc}"
 
@@ -680,6 +708,8 @@ def _render_chart_card(
         st.caption(label)
     if metadata.get("freshness_status") == "warning" and metadata.get("freshness_message"):
         st.warning(str(metadata["freshness_message"]))
+    if metadata.get("quality_warning"):
+        st.warning(str(metadata["quality_warning"]))
     st.plotly_chart(
         artifact.fig,
         use_container_width=True,
@@ -725,23 +755,36 @@ def _render_chart_card(
                 f"\n**允许滞后：** {metadata.get('lag_tolerance_days', 'N/A')} 天  "
                 f"\n**计算口径：** {metadata.get('formula', artifact.source_series)}"
             )
+            if metadata.get("input_fields"):
+                st.markdown(f"**实际输入字段：** {metadata['input_fields']}")
+            if metadata.get("source_notes"):
+                st.markdown(f"**工作簿报价备注：** {metadata['source_notes']}")
     if artifact.status != "ready" and artifact.message:
         st.caption(artifact.message)
     action_cols = st.columns(2)
     with action_cols[0]:
-        if st.button("复制图片", key=f"copy_{element_key}"):
+        if st.button("复制图片", key=f"copy_{element_key}", disabled=artifact.status != "ready" or not artifact.fig.data):
             ok, message = _copy_artifact_to_clipboard(artifact, aspect)
             if ok:
                 st.success(message)
             else:
                 st.error(message)
     with action_cols[1]:
-        if st.button("导出 PNG", key=f"export_{element_key}"):
+        if st.button("导出 PNG", key=f"export_{element_key}", disabled=artifact.status != "ready" or not artifact.fig.data):
             result = export_report_charts(page_type, output_dir, [artifact.chart_id], [artifact])
-            if result["errors"]:
-                st.error("导出失败：" + "；".join(result["errors"]))
-            else:
-                st.success(f"已导出：{result['exported'][0]}")
+            _show_export_result(result)
+
+
+def _show_export_result(result: dict[str, Any]) -> None:
+    if result["errors"]:
+        st.error("图表导出失败：" + "；".join(result["errors"]))
+    if result.get("skipped"):
+        names = "、".join(item["title"] for item in result["skipped"])
+        st.warning(f"跳过 {len(result['skipped'])} 张缺图：{names}。未将占位图计入成功数量。")
+    if result["exported"]:
+        st.success(f"成功导出 {len(result['exported'])}/{result['requested_count']} 张有效图到 {result['output_dir']}")
+    elif not result["errors"]:
+        st.warning("没有可导出的有效图表，请检查数据缺口。")
 
 
 def _section_grid_columns(count: int) -> int:
@@ -779,7 +822,7 @@ def _render_weekly_section(
     title = section.get("title", section.get("id", ""))
     st.markdown(f"#### {title}")
     if artifacts:
-        if st.button("复制本板块", key=f"copy_section_{section.get('id', title)}"):
+        if st.button("复制本板块", key=f"copy_section_{section.get('id', title)}", disabled=not any(artifact.status == "ready" and artifact.fig.data for artifact in artifacts)):
             ok, message = _copy_section_to_clipboard(artifacts, section, aspect)
             if ok:
                 st.success(message + "，可直接 Ctrl+V 粘贴。")
@@ -793,14 +836,31 @@ def _render_weekly_section(
             st.markdown("<div style='height: 1rem;'></div>", unsafe_allow_html=True)
 
 
+def _render_research_selection(workbook_path, output_dir, aspect):
+    from .research_workbench import weekly_pins
+
+    pins = weekly_pins(workbook_path)
+    st.subheader("本周选图")
+    st.caption("保留加入时的图面、配方和观察日期。选图保存在本次会话，可单张下载或整组导出。")
+    for key, artifact in list(pins.items()):
+        if st.button(f"移除 · {artifact.title}", key=f"drop_{key}"):
+            del pins[key]
+            st.rerun()
+    if pins:
+        _render_weekly_section({"id": "research_pins", "title": "研究图"}, list(pins.values()), output_dir, aspect)
+    else:
+        st.info("在品种行情、现货或固定头寸的图下选择「加入本周选图」。")
+    return list(pins.values())
+
+
 def _render_controls(page_type: str, workbook_path: str, on_refresh) -> tuple[str, str, str, bool]:
     st.markdown(f"### {'周报出图' if page_type == 'weekly' else '日报出图'}")
     col1, col2, col3, col4, col5 = st.columns([1, 1, 1.2, 2, 1])
     with col1:
-        if st.button("刷新 Excel 数据", key=f"{page_type}_refresh_excel"):
+        if st.button("重新读取工作簿", key=f"{page_type}_refresh_excel"):
             ok = on_refresh()
             st.session_state[f"{page_type}_last_refresh"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            st.success("Excel 已刷新" if ok else "Excel 刷新未完成")
+            st.success("已重新读取" if ok else "读取未完成")
             st.rerun()
     with col2:
         aspect = st.selectbox("图表比例", list(ASPECT_SIZES), key=f"{page_type}_aspect")
@@ -834,6 +894,15 @@ def render_report_page(
     frames = _report_frames(sources, portfolios, basis_formula_df, merged_for_formula, strategy_df)
     output_dir, aspect, structure_anchor, export_all = _render_controls(page_type, workbook_path, on_refresh)
 
+    pinned = []
+    if page_type == "weekly":
+        scope = st.radio("周报内容", ["原有模板", "本周选图", "模板与选图"], horizontal=True, key="weekly_scope")
+        if scope != "原有模板":
+            pinned = _render_research_selection(workbook_path, output_dir, aspect)
+        if scope == "本周选图":
+            if export_all and pinned:
+                _show_export_result(export_report_charts("weekly", output_dir, chart_results=pinned))
+            return
     metrics = _metric_series_map(report_config, frames)
     ref_date = _reference_date(metrics)
     state_matrix = build_state_matrix(metrics, reference_date=ref_date)
@@ -860,7 +929,7 @@ def render_report_page(
         st.markdown("#### 客观提示")
         st.dataframe(_objective_notes(raw), use_container_width=True, hide_index=True)
 
-    chart_results: list[ChartArtifact] = []
+    chart_results: list[ChartArtifact] = list(pinned)
     if page_type == "daily":
         for window in (1, 5, 20):
             chart_results.append(build_move_leaderboard_chart(metrics, window, chart_id=f"move_leaderboard_{window}d", aspect=aspect))
@@ -903,6 +972,4 @@ def render_report_page(
     }
     if export_all:
         result = export_report_charts(page_type, output_dir, chart_results=chart_results, tables=tables)
-        if result["errors"]:
-            st.error("部分图表导出失败：" + "；".join(result["errors"]))
-        st.success(f"已导出 {len(result['exported'])} 张图到 {output_dir}")
+        _show_export_result(result)

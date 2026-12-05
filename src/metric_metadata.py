@@ -29,8 +29,10 @@ def resolve_metric_metadata(
 ) -> dict[str, Any]:
     config = load_metric_metadata_config()
     metadata = dict(config.get("source_defaults", {}).get(source, {}))
+    # The same FX quote may be supplied by either market sheet.
+    rule_source = "manual" if source == "wind" and metric == "USDCHY" else source
     for rule in config.get("rules", []):
-        if str(rule.get("source", "")) != source:
+        if str(rule.get("source", "")) != rule_source:
             continue
         if re.search(str(rule.get("pattern", "")), str(metric)):
             metadata.update({key: value for key, value in rule.items() if key not in {"source", "pattern"}})

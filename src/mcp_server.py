@@ -95,6 +95,20 @@ def compare_series(
 
 
 @mcp.tool()
+def get_polymer_mopj_curve(l_percent: int = 50, as_of_date: str | None = None) -> dict:
+    """按交割月份查询 L/PP 篮子减 MOPJ 折人民币的价差。L 权重 0–100%，PP 自动取余。"""
+    return service.get_polymer_mopj_curve(l_percent, as_of_date)
+
+
+@mcp.tool()
+def monthly_research(family: str | None = None, group: str = "market", first_month: str = "01",
+                     second_month: str | None = None, l_percent: int = 50,
+                     as_of_date: str | None = None, limit: int = 120) -> dict:
+    """列品种或固定头寸，查同月报价或自定义月差、六期结构及逐月变化。group 为 market 或 position。"""
+    return service.monthly_research(family, group, first_month, second_month, l_percent, as_of_date, limit)
+
+
+@mcp.tool()
 def get_pp_powder_prices(
     region: str | None = None,
     grade: str | None = None,

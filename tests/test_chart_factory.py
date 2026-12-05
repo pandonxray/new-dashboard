@@ -1,7 +1,10 @@
 import pytest
 import pandas as pd
+import json
+from pathlib import Path
+import plotly.graph_objects as go
 
-from src.chart_factory import _structure_metrics, build_curve_snapshot_chart, build_seasonal_chart
+from src.chart_factory import ChartArtifact, _structure_metrics, build_curve_snapshot_chart, build_seasonal_chart, export_report_charts
 
 
 def test_structure_metrics_are_objective_and_use_week_comparison():
@@ -58,3 +61,41 @@ def test_seasonal_hover_shows_the_full_actual_date_and_value():
     assert latest_trace.customdata == ("2026-07-31",)
     assert artifact.fig.layout.xaxis.hoverformat == "%m-%d"
     assert "2026-07-31 最新" in artifact.fig.layout.annotations[-1].text
+
+
+def test_export_separates_valid_missing_and_failed_charts(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.chart_factory.configure_static_export_browser", lambda: None)
+    calls = []
+
+    def write_image(fig, path, **kwargs):
+        calls.append(Path(path).name)
+        if "failed" in str(path):
+            raise RuntimeError("renderer unavailable")
+        Path(path).write_bytes(b"test image")
+
+    monkeypatch.setattr(go.Figure, "write_image", write_image)
+    valid = ChartArtifact("valid", "有效图", go.Figure(go.Scatter(y=[0.0, 1.0])), meta={"quality_warning": "缺失项已标注"})
+    missing = build_seasonal_chart(pd.Series(dtype=float), "缺失图", chart_id="missing")
+    failed = ChartArtifact("failed", "渲染失败图", go.Figure(go.Scatter(y=[1.0, 2.0])))
+
+    result = export_report_charts("weekly", tmp_path, chart_results=[valid, missing, failed])
+
+    assert calls == ["weekly_valid.png", "weekly_failed.png"]
+    assert (result["requested_count"], result["exported_count"], result["skipped_count"], result["error_count"]) == (3, 1, 1, 1)
+    assert not (tmp_path / "weekly_missing.png").exists()
+    manifest = json.loads((tmp_path / "chart_manifest.json").read_text(encoding="utf-8"))
+    assert [entry["status"] for entry in manifest] == ["ready", "missing", "export_error"]
+    assert manifest[0]["quality_warning"] == "缺失项已标注"
+    assert manifest[1]["output_path"] is None
+    assert manifest[2]["output_path"] is None
+
+
+def test_export_all_missing_charts_produces_no_pngs(tmp_path):
+    missing = build_seasonal_chart(pd.Series(dtype=float), "缺失图", chart_id="missing")
+
+    result = export_report_charts("weekly", tmp_path, chart_results=[missing])
+
+    assert result["exported"] == []
+    assert result["skipped_count"] == 1
+    assert result["errors"] == []
+    assert list(tmp_path.glob("*.png")) == []

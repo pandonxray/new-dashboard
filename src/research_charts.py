@@ -2,13 +2,14 @@
 
 from hashlib import sha256
 from html import escape
+from textwrap import wrap
 
 import pandas as pd
 import plotly.graph_objects as go
 
-from .chart_factory import ChartArtifact, _apply_report_layout
+from .chart_factory import ChartArtifact, CurveEnd, _apply_report_layout, label_curve_ends
 
-COLORS = ("#155d82", "#ae5e42", "#418579", "#7268a0", "#ad882d", "#4e92ab", "#94557e", "#556b41")
+COLORS = ("#075c94", "#b35d36", "#247b6c", "#7064a0", "#987823", "#397e95", "#904c74", "#637641")
 
 
 def research_chart(title, lines, unit, source, cutoff, note, kind="history", current_date=None):
@@ -16,6 +17,7 @@ def research_chart(title, lines, unit, source, cutoff, note, kind="history", cur
     fig = go.Figure()
     endpoints = []
     first_dates = []
+    lows, highs = [], []
     for label, values, dates in lines:
         valid = values.dropna()
         if valid.empty:
@@ -26,47 +28,53 @@ def research_chart(title, lines, unit, source, cutoff, note, kind="history", cur
         end_x = valid.index[-1]
         end_date = pd.Timestamp(actual.loc[end_x])
         end_value = float(valid.iloc[-1])
+        axis = values.index.to_pydatetime().tolist() if isinstance(values.index, pd.DatetimeIndex) else values.index.tolist()
         fig.add_trace(go.Scatter(
-            x=values.index.tolist(), y=values.tolist(), mode="lines+markers" if kind == "curve" else "lines",
-            name=label, line=dict(color=color, width=3 if not endpoints else 2),
+            x=axis, y=values.tolist(), mode="lines+markers" if kind == "curve" else "lines",
+            name=label, line=dict(color=color, width=3.1 if not endpoints else 1.8),
             marker=dict(size=5), connectgaps=False, customdata=actual.dt.strftime("%Y-%m-%d").tolist(),
             hovertemplate="%{customdata} · %{y:,.2f}<extra>%{fullData.name}</extra>",
         ))
-        fig.add_trace(go.Scatter(x=[end_x], y=[end_value], mode="markers", marker=dict(size=8, color=color),
+        fig.add_trace(go.Scatter(x=[end_x.isoformat() if isinstance(end_x, pd.Timestamp) else end_x],
+                                 y=[end_value], mode="markers",
+                                 marker=dict(size=8, color=color, line=dict(width=1.5, color="white")),
                                  showlegend=False, hoverinfo="skip"))
-        endpoints.append((label, end_date, end_value, str(end_x), color))
+        # Plotly annotations on categorical axes use the zero-based category position.
+        tag_x = lines[0][1].index.get_loc(end_x) if kind == "curve" else end_x
+        endpoints.append(CurveEnd(tag_x, end_date, end_value, color))
+        lows.append(valid.min())
+        highs.append(valid.max())
     if not endpoints:
         return None
 
     cutoff_text = pd.Timestamp(cutoff).date().isoformat()
-    latest = max([row[1] for row in endpoints] + ([current_date] if current_date is not None else [])).date().isoformat()
+    latest = max([end.date for end in endpoints] + ([current_date] if current_date is not None else [])).date().isoformat()
     first = min(first_dates).date().isoformat()
-    _apply_report_layout(fig, escape(title), showlegend=False)
-    height = max(470, 160 + len(endpoints) * 36)
+    _apply_report_layout(fig, escape(title), showlegend=len(endpoints) > 1)
+    height = max(480, 205 + len(endpoints) * 42)
+    caption = "<br>".join(escape(part) for part in wrap(note, width=55))
     fig.update_layout(
-        height=height, title=dict(text=escape(title), x=0.02, xanchor="left", font=dict(size=21)),
-        margin=dict(l=68, r=18, t=80, b=86), hovermode="closest",
+        height=height, title=dict(text=f"{escape(title)}<br><sup>{caption}</sup>", x=.025,
+                                 xanchor="left", y=.95, yanchor="top", font=dict(size=18, color="#152f45")),
+        margin=dict(l=54, r=100, t=103 + 14 * caption.count("<br>"), b=85), hovermode="closest",
+        legend=dict(orientation="h", x=0, xanchor="left", y=1.01, yanchor="bottom",
+                    font=dict(size=11), itemclick=False, itemdoubleclick=False, bgcolor="rgba(0,0,0,0)"),
+        hoverlabel=dict(bgcolor="white", font=dict(color="#142e44"), namelength=-1),
         meta=dict(source=source, as_of=cutoff_text, unit=unit),
     )
-    fig.update_xaxes(domain=[0, .68])
-    fig.update_yaxes(title_text=unit, gridcolor="#dce6ec", zeroline=True, zerolinecolor="#aec1cc")
+    fig.update_xaxes(showline=True, linecolor="#cfdae3", tickfont=dict(size=11, color="#536b79"))
+    fig.update_yaxes(title_text=unit, tickformat=",~g",
+                     gridcolor="#e1eaf0", zeroline=True, zerolinecolor="#9cafbc", tickfont=dict(size=11))
     if kind == "season":
         fig.update_xaxes(tickformat="%m月", dtick="M2", range=["2000-01-01", "2000-12-31"])
     if kind == "curve":
-        fig.update_xaxes(type="category", categoryorder="array", categoryarray=list(lines[0][1].index))
-    fig.add_annotation(x=.72, y=1.04, xref="paper", yref="paper", xanchor="left",
-                       text="各线末值 · 实际报价日", showarrow=False, font=dict(size=12, color="#536b79"))
-    for i, (label, day, value, tenor, color) in enumerate(endpoints):
-        tag = f" · {escape(tenor)}" if kind == "curve" else ""
-        fig.add_annotation(x=.72, y=.95-i/max(6, len(endpoints))*.95, xref="paper", yref="paper",
-                           xanchor="left", yanchor="top", align="left", showarrow=False,
-                           text=f"{escape(label)} · {day:%Y-%m-%d}{tag}<br><b>{value:,.2f} {escape(unit)}</b>",
-                           font=dict(size=12, color=color))
-    footer = f"{escape(source)}　｜　观察 {first} 至 {latest}　｜　研究截止 {cutoff_text}"
-    fig.add_annotation(x=0, y=-.15, xref="paper", yref="paper", xanchor="left", showarrow=False,
-                       text=footer, font=dict(size=11, color="#506d7d"))
-    fig.add_annotation(x=0, y=1.07, xref="paper", yref="paper", xanchor="left", showarrow=False,
-                       text=escape(note), font=dict(size=12, color="#506d7d"))
+        months = list(lines[0][1].index)
+        fig.update_xaxes(type="category", categoryorder="array", categoryarray=months,
+                         tickmode="array", tickvals=months, ticktext=months)
+    label_curve_ends(fig, endpoints, min(lows), max(highs))
+    fig.add_annotation(x=0, y=0, yshift=-43, xref="paper", yref="paper", xanchor="left", yanchor="top",
+                       align="left", showarrow=False, font=dict(size=10, color="#526c7e"),
+                       text=f"观察区间　{first} — {latest}<br>{escape(source)}　·　研究截止 {cutoff_text}")
     ident = sha256(fig.to_json().encode()).hexdigest()[:16]
     return ChartArtifact(f"research_{ident}", title, fig, source_series=note,
                          meta={"latest_date": latest, "as_of_date": cutoff_text, "unit": unit,

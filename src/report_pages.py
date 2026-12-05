@@ -713,6 +713,7 @@ def _render_chart_card(
     st.plotly_chart(
         artifact.fig,
         use_container_width=True,
+        theme=None,
         key=f"report_chart_{element_key}",
         config={
             "displaylogo": False,

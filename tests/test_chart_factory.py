@@ -60,7 +60,9 @@ def test_seasonal_hover_shows_the_full_actual_date_and_value():
     assert "2026-07-31" in list(current_trace.customdata)
     assert latest_trace.customdata == ("2026-07-31",)
     assert artifact.fig.layout.xaxis.hoverformat == "%m-%d"
-    assert "2026-07-31 最新" in artifact.fig.layout.annotations[-1].text
+    tags = {annotation.y: annotation.text for annotation in artifact.fig.layout.annotations if annotation.showarrow}
+    assert "2026-07-31" in tags[130.0] and "130.00" in tags[130.0]
+    assert "2025-07-31" in tags[110.0] and "110.00" in tags[110.0]
 
 
 def test_export_separates_valid_missing_and_failed_charts(tmp_path, monkeypatch):

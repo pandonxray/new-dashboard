@@ -5,7 +5,11 @@ import pandas as pd
 from .formula_engine import evaluate_formula
 
 
-POLYMER_MOPJ_CATEGORY = "聚烯烃篮子 − MOPJ"
+POLYMER_MOPJ_CATEGORY = "L+PP-MOPJ"
+
+
+def polymer_mopj_label(l_percent: int) -> str:
+    return f"{POLYMER_MOPJ_CATEGORY}(L{l_percent}%+P{100 - l_percent}%)"
 
 
 def polymer_mopj_strategies(l_percent: int = 50, fx_column: str = "USDCHY") -> pd.DataFrame:

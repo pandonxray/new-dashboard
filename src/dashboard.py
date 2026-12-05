@@ -34,13 +34,13 @@ try:
         decompose_change_between_dates,
         run_driver_scenarios,
     )
-    from .research_workbench import render_workbench, show_research_chart
+    from .research_workbench import render_workbench, select_polymer_weight, show_research_chart
     from .monthly_research import strategy_month
     from .research_charts import history_chart
     from .industry_engine import POWDER_REGION_METRICS
     from .metric_metadata import resolve_metric_metadata
-    from .portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_strategies
-    from .chart_factory import build_seasonal_chart, build_spread_structure_chart
+    from .portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_label, polymer_mopj_strategies
+    from .chart_factory import CurveEnd, build_seasonal_chart, build_spread_structure_chart, label_curve_ends
     from .report_pages import render_report_page
     from .risk_engine import build_risk_report, percentile_of_value, var_es_over_window, zscore_of_value
     from .seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
@@ -55,13 +55,13 @@ except ImportError:
         decompose_change_between_dates,
         run_driver_scenarios,
     )
-    from src.research_workbench import render_workbench, show_research_chart
+    from src.research_workbench import render_workbench, select_polymer_weight, show_research_chart
     from src.monthly_research import strategy_month
     from src.research_charts import history_chart
     from src.industry_engine import POWDER_REGION_METRICS
     from src.metric_metadata import resolve_metric_metadata
-    from src.portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_strategies
-    from src.chart_factory import build_seasonal_chart, build_spread_structure_chart
+    from src.portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_label, polymer_mopj_strategies
+    from src.chart_factory import CurveEnd, build_seasonal_chart, build_spread_structure_chart, label_curve_ends
     from src.report_pages import render_report_page
     from src.risk_engine import build_risk_report, percentile_of_value, var_es_over_window, zscore_of_value
     from src.seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
@@ -175,321 +175,76 @@ def _inject_theme() -> None:
         """
         <style>
         :root {
-            --bg: #f5f1ea;
-            --bg-elevated: #fbf8f2;
-            --bg-muted: #ebe4da;
-            --panel: rgba(252, 249, 244, 0.92);
-            --panel-soft: rgba(247, 242, 235, 0.88);
-            --line: rgba(88, 103, 122, 0.14);
-            --text: #243446;
-            --muted: #6d7c8e;
-            --accent: #809ab2;
-            --accent-soft: rgba(128, 154, 178, 0.16);
-            --good: #7aa38f;
+            --ink: #143247; --text: #193448; --muted: #506b7c; --line: #d7e3eb;
+            --accent: #0c6092; --tint: #e3f1fa; --panel: #fff;
         }
-        .stApp {
-            background:
-                radial-gradient(circle at top left, rgba(128, 154, 178, 0.18), transparent 26%),
-                radial-gradient(circle at top right, rgba(122, 163, 143, 0.12), transparent 24%),
-                linear-gradient(180deg, #f8f5f0 0%, #f1ece4 100%);
-            color: var(--text);
-            font-family: "Aptos", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-        }
-        .block-container {
-            padding-top: 1.25rem;
-            padding-bottom: 2rem;
-            max-width: 1500px;
-        }
-        [data-testid="stSidebar"] {
-            background:
-                linear-gradient(180deg, rgba(247, 242, 235, 0.98) 0%, rgba(241, 235, 227, 0.98) 100%);
-            border-right: 1px solid var(--line);
-        }
-        [data-testid="stSidebar"] > div:first-child {
-            background: transparent;
-        }
-        [data-testid="stSidebar"] * {
-            color: var(--text);
-        }
-        [data-testid="stSidebar"] [data-baseweb="select"] > div,
-        [data-testid="stSidebar"] [data-baseweb="input"] > div,
-        [data-testid="stSidebar"] [data-baseweb="textarea"] > div,
-        [data-testid="stSidebar"] .stDateInput > div > div,
-        [data-testid="stSidebar"] .stFileUploader > div {
-            background: rgba(255, 255, 255, 0.58);
-            border: 1px solid rgba(88, 103, 122, 0.12);
-            border-radius: 14px;
-        }
-        [data-testid="stSidebar"] .stRadio label,
-        [data-testid="stSidebar"] .stCheckbox label {
-            color: var(--muted);
-        }
-        [data-testid="stSidebar"] .stButton button {
-            background: linear-gradient(135deg, var(--accent) 0%, #9fb4c6 100%);
-            color: #fffdf9;
-            border: none;
-            border-radius: 999px;
-            font-weight: 700;
-            min-height: 2.75rem;
-        }
-        .workspace-shell {
-            padding: 1.25rem 1.4rem 1.4rem 1.4rem;
-            border: 1px solid var(--line);
-            background:
-                linear-gradient(135deg, rgba(253, 250, 245, 0.96) 0%, rgba(245, 239, 232, 0.96) 100%);
-            border-radius: 28px;
-            box-shadow: 0 18px 40px rgba(108, 106, 99, 0.08);
-            margin-bottom: 1.1rem;
-        }
-        .workspace-kicker {
-            text-transform: uppercase;
-            letter-spacing: 0.14em;
-            font-size: 0.72rem;
-            color: var(--accent);
-            margin-bottom: 0.65rem;
-        }
-        .workspace-title {
-            font-size: 2.15rem;
-            line-height: 1.02;
-            font-weight: 700;
-            color: var(--text);
-            margin: 0;
-        }
-        .workspace-note {
-            margin-top: 0.9rem;
-            max-width: 60rem;
-            font-size: 0.98rem;
-            line-height: 1.7;
-            color: var(--muted);
-        }
-        .workspace-strip {
-            display: grid;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
-            gap: 0.8rem;
-            margin-top: 1.2rem;
-        }
-        .workspace-stat {
-            padding: 0.95rem 1rem;
-            border-radius: 18px;
-            background: rgba(255, 255, 255, 0.55);
-            border: 1px solid rgba(88, 103, 122, 0.10);
-        }
-        .workspace-stat-label {
-            font-size: 0.78rem;
-            color: var(--muted);
-            margin-bottom: 0.35rem;
-        }
-        .workspace-stat-value {
-            font-size: 1rem;
-            color: var(--text);
-            font-weight: 600;
-        }
-        .hero-card {
-            padding: 1.15rem 1.2rem 1.25rem 1.2rem;
-            border-radius: 24px;
-            background:
-                linear-gradient(135deg, rgba(253, 250, 246, 0.92) 0%, rgba(247, 243, 238, 0.92) 100%);
-            border: 1px solid var(--line);
-            color: var(--text);
-            margin-bottom: 0.9rem;
-            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
-        }
-        .hero-grid {
-            display: grid;
-            grid-template-columns: minmax(0, 1.7fr) minmax(18rem, 0.9fr);
-            gap: 1rem;
-            align-items: start;
-        }
-        .hero-kicker {
-            text-transform: uppercase;
-            letter-spacing: 0.12em;
-            font-size: 0.72rem;
-            color: var(--accent);
-            margin-bottom: 0.55rem;
-        }
-        .hero-title {
-            font-size: 2.2rem;
-            font-weight: 700;
-            margin-bottom: 0.5rem;
-            line-height: 1.02;
-        }
-        .hero-note {
-            font-size: 0.96rem;
-            line-height: 1.6;
-            color: var(--muted);
-        }
-        .hero-meta {
-            display: grid;
-            gap: 0.75rem;
-        }
-        .hero-meta-block {
-            padding-top: 0.05rem;
-        }
-        .hero-meta-label {
-            font-size: 0.74rem;
-            text-transform: uppercase;
-            letter-spacing: 0.1em;
-            color: var(--muted);
-            margin-bottom: 0.28rem;
-        }
-        .hero-meta-value {
-            color: var(--text);
-            font-size: 0.95rem;
-            line-height: 1.5;
-            word-break: break-word;
-        }
-        div[data-testid="stMetric"] {
-            background: var(--panel-soft);
-            border: 1px solid var(--line);
-            border-radius: 18px;
-            padding: 0.95rem 1rem;
-            box-shadow: 0 8px 18px rgba(108, 106, 99, 0.05);
-        }
-        div[data-testid="stMetric"] label,
-        div[data-testid="stMetric"] [data-testid="stMetricLabel"] {
-            color: var(--muted);
-        }
-        div[data-testid="stMetricValue"] {
-            color: var(--text);
-        }
-        .section-chip {
-            display: inline-block;
-            padding: 0.22rem 0.7rem;
-            border-radius: 999px;
-            background: var(--accent-soft);
-            color: var(--accent);
-            font-weight: 600;
-            font-size: 0.78rem;
-            margin-bottom: 0.45rem;
-        }
-        .section-title {
-            font-size: 1.2rem;
-            color: var(--text);
-            font-weight: 650;
-            margin-bottom: 0.2rem;
-        }
-        .section-note {
-            color: var(--muted);
-            font-size: 0.92rem;
-            margin-bottom: 0.9rem;
-        }
-        .section-divider {
-            height: 1px;
-            width: 100%;
-            background: linear-gradient(90deg, rgba(211, 166, 90, 0.24) 0%, rgba(211, 166, 90, 0) 100%);
-            margin: 0.55rem 0 1rem 0;
-        }
-        .research-snapshot {
-            padding: 1rem 1.1rem;
-            border-radius: 20px;
-            border: 1px solid rgba(88, 103, 122, 0.12);
-            background:
-                linear-gradient(135deg, rgba(255, 255, 255, 0.68), rgba(247, 242, 235, 0.72));
-            margin-bottom: 1rem;
-        }
-        .research-snapshot-title {
-            color: var(--text);
-            font-size: 1.02rem;
-            font-weight: 700;
-            margin-bottom: 0.3rem;
-        }
-        .research-snapshot-note {
-            color: var(--muted);
-            font-size: 0.88rem;
-            line-height: 1.55;
-        }
-        .signal-row {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 0.45rem;
-            margin: 0.25rem 0 1rem 0;
-        }
-        .signal-pill {
-            display: inline-flex;
-            align-items: center;
-            padding: 0.28rem 0.68rem;
-            border-radius: 999px;
-            background: rgba(128, 154, 178, 0.14);
-            border: 1px solid rgba(128, 154, 178, 0.18);
-            color: #51677b;
-            font-size: 0.8rem;
-            font-weight: 650;
-        }
-        .signal-pill.hot {
-            background: rgba(184, 137, 104, 0.16);
-            border-color: rgba(184, 137, 104, 0.22);
-            color: #8c6248;
-        }
-        .signal-pill.cool {
-            background: rgba(122, 163, 143, 0.16);
-            border-color: rgba(122, 163, 143, 0.22);
-            color: #587967;
-        }
-        .formula-box {
-            padding: 0.95rem 1rem;
-            border: 1px solid var(--line);
-            background: rgba(255, 255, 255, 0.55);
-            border-radius: 18px;
-            margin: 0.75rem 0 1rem 0;
-            color: var(--text);
-        }
-        .formula-box strong {
-            color: var(--accent);
-        }
-        .report-meta-strip {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 0.45rem;
-            margin: -0.15rem 0 1rem 0;
-            color: var(--muted);
-            font-size: 0.82rem;
-        }
-        .report-meta-strip span {
-            border: 1px solid rgba(88, 103, 122, 0.12);
-            background: rgba(255, 255, 255, 0.58);
-            border-radius: 8px;
-            padding: 0.28rem 0.5rem;
-        }
-        .stTabs [data-baseweb="tab-list"] {
-            gap: 0.45rem;
-            border-bottom: 1px solid var(--line);
-            margin-bottom: 1rem;
-        }
-        .stTabs [data-baseweb="tab"] {
-            height: 2.55rem;
-            border-radius: 999px;
-            background: transparent;
-            color: var(--muted);
-            padding: 0 1rem;
-        }
-        .stTabs [aria-selected="true"] {
-            background: rgba(255, 255, 255, 0.75) !important;
-            color: var(--text) !important;
-            border: 1px solid var(--line);
-        }
-        .stDataFrame, div[data-testid="stTable"] {
-            border: 1px solid var(--line);
-            border-radius: 18px;
-            overflow: hidden;
-        }
-        div[data-testid="stPlotlyChart"] {
-            border: 1px solid var(--line);
-            border-radius: 22px;
-            background: rgba(255, 255, 255, 0.55);
-            padding: 0.4rem 0.55rem;
-        }
-        h1, h2, h3, label, p {
-            color: var(--text);
-        }
-        @media (max-width: 980px) {
-            .workspace-strip,
-            .hero-grid {
-                grid-template-columns: 1fr;
-            }
-            .workspace-title,
-            .hero-title {
-                font-size: 1.7rem;
-            }
+        .stApp { background: #f5f8fb; color: var(--ink);
+            font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
+        .block-container { max-width: 1480px; padding: 3.7rem clamp(.85rem, 3vw, 3.25rem) 3rem; }
+        [data-testid="stHeader"] { background: rgba(245,248,251,.94); }
+        [data-testid="stSidebar"] { background: #edf3f7; border-right: 1px solid var(--line); }
+        [data-testid="stSidebar"] [data-testid="stWidgetLabel"] p { color: var(--muted); }
+        .desk-header { display: flex; align-items: center; justify-content: space-between;
+            gap: 1rem; flex-wrap: wrap; padding: 1.1rem 1.5rem; border-radius: 12px;
+            background: linear-gradient(108deg,#102b40 0%,#174661 75%,#1e5572 100%);
+            box-shadow: 0 3px 12px rgba(16,43,64,.08); color: #fff; }
+        .desk-header h1 { color: white; font-size: clamp(1.3rem,2.2vw,1.95rem);
+            font-weight: 650; line-height: 1.3; letter-spacing: .015em; margin: 0; padding: 0; }
+        .desk-brand { display: flex; align-items: center; gap: .85rem; }
+        .desk-mark { display: flex; align-items: flex-end; gap: 3px; border-bottom: 2px solid #79caff; padding-bottom: 4px; }
+        .desk-mark i { display: block; width: 4px; background: #79caff; height: 11px; }
+        .desk-mark i:nth-child(2) { height: 18px; }
+        .desk-mark i:nth-child(3) { height: 24px; background: #c5e7fe; }
+        .desk-source { color: #d6edf8; font-size: .8rem; overflow-wrap: anywhere; }
+        .desk-source b { color: #fff; font-weight: 600; }
+        .st-key-research_page [role="radiogroup"], [class*="st-key-wb_view_"] [role="radiogroup"],
+        .st-key-wb_spot_view [role="radiogroup"] { display: flex; flex-wrap: wrap; gap: .22rem;
+            align-items: stretch; padding: .3rem; background: white; border-radius: 9px; border: 1px solid var(--line); }
+        :is(.st-key-research_page,[class*="st-key-wb_view_"],.st-key-wb_spot_view) [role="radiogroup"] label {
+            position: relative; margin: 0; padding: .4rem .78rem; border-radius: 6px; cursor: pointer; }
+        :is(.st-key-research_page,[class*="st-key-wb_view_"],.st-key-wb_spot_view) [role="radiogroup"] label > div:first-child {
+            position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; }
+        :is(.st-key-research_page,[class*="st-key-wb_view_"],.st-key-wb_spot_view) [role="radiogroup"] label p {
+            margin: 0; font-weight: 550; font-size: .9rem; color: #405e72; }
+        :is(.st-key-research_page,[class*="st-key-wb_view_"],.st-key-wb_spot_view) label:hover { background: #edf5fa; }
+        :is(.st-key-research_page,[class*="st-key-wb_view_"],.st-key-wb_spot_view) label:has(input:checked) {
+            background: #174661; }
+        :is(.st-key-research_page,[class*="st-key-wb_view_"],.st-key-wb_spot_view) label:has(input:checked) p { color: white; }
+        [role="radiogroup"] label:has(input:focus-visible) { outline: 2px solid #1482bc; outline-offset: 1px; }
+        [data-testid="stMetric"], .hero-card, .research-snapshot, .formula-box {
+            background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: .85rem 1.1rem; }
+        [data-testid="stMetric"] { border-top: 3px solid #9fcbe3; }
+        [data-testid="stMetricLabel"] p, .section-note, .research-snapshot-note, .hero-meta-label { color: var(--muted); }
+        [data-testid="stMetricValue"] { color: var(--ink); font-size: clamp(1.15rem,2vw,1.8rem);
+            font-variant-numeric: tabular-nums; font-weight: 650; }
+        h2, h3 { color: var(--ink); letter-spacing: -.015em; }
+        .stPlotlyChart { background: white; border: 1px solid var(--line); border-radius: 10px;
+            box-shadow: 0 3px 12px rgba(18,49,70,.045); }
+        .stDataFrame, [data-testid="stExpander"] { border: 1px solid var(--line); border-radius: 9px; background: white; }
+        [data-testid="stExpander"] details { border: 0; }
+        [data-baseweb="select"] > div, [data-baseweb="input"] { background: white; border-color: #ccdce6; }
+        [data-baseweb="tag"] { background: #d8ecf8; color: #14445f; }
+        [data-baseweb="tag"] span, [data-baseweb="tag"] svg { color: #14445f; }
+        .stButton button, .stDownloadButton button { border-radius: 7px; font-weight: 550; }
+        .stTabs [data-baseweb="tab-list"] { gap: .8rem; border-bottom: 1px solid var(--line); }
+        .section-title, .research-snapshot-title { font-size: 1.1rem; font-weight: 650; color: var(--ink); }
+        .section-chip, .hero-kicker { font-size: .78rem; font-weight: 650; color: var(--accent); }
+        .section-divider { border-top: 1px solid var(--line); margin: .6rem 0; }
+        .hero-grid { display: grid; grid-template-columns: 1fr 1.1fr; gap: 1rem; }
+        .hero-title { font-size: 1.55rem; font-weight: 650; }
+        .hero-meta { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .6rem; }
+        .hero-meta-label, .report-meta-strip { font-size: .82rem; }
+        .hero-meta-value { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+        .report-meta-strip, .signal-row { display: flex; gap: .55rem; flex-wrap: wrap; }
+        .report-meta-strip span, .signal-pill { border-radius: 6px; padding: .25rem .55rem;
+            background: var(--tint); color: #215c7d; }
+        .signal-pill.hot { color: #884c2e; background: #faeade; }
+        .signal-pill.cool { color: #276653; background: #ddeee7; }
+        @media (max-width: 720px) {
+            .block-container { padding-inline: .7rem; }
+            .desk-header { padding: .8rem 1rem; gap: .5rem; }
+            .hero-grid { grid-template-columns: 1fr; }
+            .st-key-research_page [role="radiogroup"] label { padding: .32rem .5rem; }
         }
         </style>
         """,
@@ -506,6 +261,7 @@ def _save_uploaded_excel(uploaded_file) -> str:
 
 @st.cache_data(show_spinner=False)
 def load_all_data(workbook_path: str, workbook_mtime_ns: int):
+    """Load quotes and the current preset catalogue for this workbook revision."""
     bundle = load_dashboard_data(workbook_path, APP_CONFIG, BASE_DIR)
     return (
         bundle.sources, bundle.portfolios, bundle.strategy_df, bundle.downstream_meta,
@@ -683,8 +439,13 @@ def _render_research_snapshot(series: pd.Series, title: str) -> None:
 
 
 def _render_workspace_shell(workbook_path: str) -> None:
-    st.title("丙烯产业链研究工作台")
-    st.caption(f"New Trade Dashboard　·　{Path(workbook_path).name}")
+    st.markdown(
+        '<header class="desk-header"><div class="desk-brand">'
+        '<span class="desk-mark" aria-hidden="true"><i></i><i></i><i></i></span>'
+        '<h1>丙烯产业链研究工作台</h1></div>'
+        f'<span class="desk-source">数据源　<b>{escape(Path(workbook_path).name)}</b></span></header>',
+        unsafe_allow_html=True,
+    )
 
 
 
@@ -816,7 +577,9 @@ def _grouped_strategy_selectbox(strategy_df: pd.DataFrame, key_prefix: str) -> s
     for _, row in strategy_df.iterrows():
         category = str(row.get("Category", "Other") or "Other")
         grouped.setdefault(category, []).append(str(row["StrategyName"]))
-    category = st.sidebar.selectbox("预设组合分类", sorted(grouped), key=f"{key_prefix}_category")
+    display_labels = {name: _strategy_category_label(name) for name in grouped}
+    category = st.sidebar.selectbox("预设组合分类", sorted(grouped), format_func=display_labels.__getitem__,
+                                    key=f"{key_prefix}_category")
     if category == POLYMER_MOPJ_CATEGORY:
         return st.sidebar.selectbox(
             "交割月份", sorted(grouped[category]),
@@ -1092,10 +855,7 @@ def _render_market_header(title: str, source_key: str, workbook_path: str, formu
                 <div>
                     <div class="hero-kicker">{SOURCE_LABELS[source_key]}</div>
                     <div class="hero-title">{title}</div>
-                    <div class="hero-note">
-                        当前工作面围绕一条目标序列展开，主图负责看路径，右侧快照负责看最新状态。
-                        下面的风控和季节性是同一条序列的延伸阅读，不再拆成零碎组件。
-                    </div>
+
                 </div>
                 <div class="hero-meta">
                     <div class="hero-meta-block">
@@ -1192,6 +952,10 @@ def _render_time_series_chart(series: pd.Series, title: str, color: str, key: st
         )
     )
     _apply_plot_style(fig, title, showlegend=False)
+    if not frame.empty:
+        fig.update_layout(height=380)
+        end = CurveEnd(frame.index[-1], frame.index[-1], frame["value"].iloc[-1], color)
+        label_curve_ends(fig, [end], frame["value"].min(), frame["value"].max())
     if unit:
         fig.update_yaxes(title_text=unit)
     st.plotly_chart(fig, use_container_width=True, key=key)
@@ -1887,6 +1651,8 @@ def _lookup_basis_meta(meta: pd.DataFrame, metric_name: str) -> tuple[str, str]:
 
 
 def _strategy_category_label(category: str) -> str:
+    if category == POLYMER_MOPJ_CATEGORY:
+        return polymer_mopj_label(st.session_state.get("research_l_percent", 50))
     if category in PRESET_CATEGORY_LABEL_OVERRIDES:
         return PRESET_CATEGORY_LABEL_OVERRIDES[category]
     research_meta = RESEARCH_CONFIG.get("category_map", {}).get(category, {})
@@ -2199,6 +1965,10 @@ def _render_market_view(
     note = _merge_notes(note, metadata_note)
     controls = _risk_controls(series)
     driver_package = build_driver_package(merged_for_formula, driver_strategy_row) if driver_strategy_row is not None else None
+    metric_key = title
+    is_polymer = driver_strategy_row is not None and driver_strategy_row.get("Category") == POLYMER_MOPJ_CATEGORY
+    if is_polymer:
+        title = f"{_strategy_category_label(POLYMER_MOPJ_CATEGORY)} {metric_key[-2:]}月"
     _render_market_header(title, source_key, workbook_path, formula, note, series)
     freshness_frames = {
         "merged": merged_for_formula,
@@ -2206,7 +1976,7 @@ def _render_market_view(
     }
     diagnostic = diagnose_metric_freshness(
         metadata_source,
-        title,
+        metric_key,
         series,
         freshness_frames,
         strategy_df=strategy_df,
@@ -2218,7 +1988,6 @@ def _render_market_view(
         st.warning(freshness_warning)
 
     overview_tab, driver_tab, risk_tab, seasonal_tab = st.tabs(["概览", "拆解分析", "风控分析", "季节性"])
-    is_polymer = driver_strategy_row is not None and driver_strategy_row.get("Category") == POLYMER_MOPJ_CATEGORY
     with overview_tab:
         if is_polymer:
             _render_preset_structure_section(portfolios, strategy_df, driver_strategy_row)
@@ -2406,7 +2175,7 @@ def run_dashboard_app() -> None:
         return
 
     pages = ["品种行情", "固定头寸", "现货与基差", "组合与风险分析", "下游指标", "周报出图", "日报出图", "数据目录"]
-    page = st.radio("研究板块", pages, horizontal=True, key="research_page")
+    page = st.radio("研究板块", pages, horizontal=True, key="research_page", label_visibility="collapsed")
     if page in pages[:3]:
         render_workbench(page, workbook, sources, portfolios, strategy_df, downstream_meta, APP_CONFIG)
         return
@@ -2450,8 +2219,7 @@ def run_dashboard_app() -> None:
             preset_name = _grouped_strategy_selectbox(strategy_df, "preset")
             row = _lookup_strategy_row(strategy_df, preset_name)
             if row is not None and row["Category"] == POLYMER_MOPJ_CATEGORY:
-                l_percent = st.sidebar.slider("L 权重", 0, 100, 50, format="%d%%", key="polymer_l_percent")
-                st.sidebar.caption(f"PP 权重 {100 - l_percent}% · 按吨加权")
+                l_percent = select_polymer_weight(st.sidebar, "polymer_l_percent")
                 if l_percent != 50:
                     adjusted = polymer_mopj_strategies(l_percent, APP_CONFIG["excel"].get("fx_column", "USDCHY"))
                     strategy_df = pd.concat([
@@ -2493,6 +2261,9 @@ def run_dashboard_app() -> None:
                 unit = resolve_metric_metadata(source_key, title)["unit"]
                 if mode == "自定义组合":
                     unit = st.text_input("组合输出单位", value="自定义单位", key="advanced_export_unit")
+                if driver_strategy_row is not None and driver_strategy_row.get("Category") == POLYMER_MOPJ_CATEGORY:
+                    title = f"{polymer_mopj_label(l_percent)} {preset_name[-2:]}月"
+                    unit = "元/吨"
                 show_research_chart(history_chart(series, title, unit, workbook.name, series.index.max(), formula),
                                     workbook, "advanced")
         return

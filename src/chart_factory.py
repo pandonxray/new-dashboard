@@ -57,6 +57,44 @@ class ChartArtifact:
     source_series: str = ""
 
 
+@dataclass(frozen=True)
+class CurveEnd:
+    x: Any
+    date: pd.Timestamp
+    value: float
+    color: str
+
+
+def label_curve_ends(fig: go.Figure, ends: list[CurveEnd], low: float, high: float) -> None:
+    """Anchor tags in data coordinates, staggering close values in screen pixels."""
+    if not ends:
+        return
+    margin = fig.layout.margin
+    plot_height = fig.layout.height - margin.t - margin.b
+    pad = (high - low) * 0.08 if high > low else max(abs(low) * 0.02, 1)
+    bottom, top = low - pad, high + pad
+    fig.update_yaxes(range=[bottom, top])
+    fig.update_layout(margin_r=max(margin.r or 0, 100))
+    ordered = sorted(ends, key=lambda end: end.value, reverse=True)
+    anchors = [(top - end.value) / (top - bottom) * plot_height for end in ordered]
+    gap = min(38, (plot_height - 38) / max(len(ends) - 1, 1))
+    centers = []
+    for anchor in anchors:
+        centers.append(max(anchor, centers[-1] + gap if centers else 19))
+    centers[-1] = min(centers[-1], plot_height - 19)
+    for i in reversed(range(len(centers) - 1)):
+        centers[i] = min(centers[i], centers[i + 1] - gap)
+    for end, anchor, center in zip(ordered, anchors, centers):
+        fig.add_annotation(
+            x=end.x.isoformat() if isinstance(end.x, pd.Timestamp) else end.x,
+            y=end.value, xref="x", yref="y", text=f"{end.date:%Y-%m-%d}<br><b>{end.value:,.2f}</b>",
+            showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor=end.color,
+            ax=12, ay=round(center - anchor), xanchor="left", yanchor="middle", align="left",
+            font=dict(size=10, color=end.color), bgcolor="#ffffff",
+            bordercolor=end.color, borderwidth=1, borderpad=3, captureevents=False,
+        )
+
+
 def _clean_series(series: pd.Series | None) -> pd.Series:
     if series is None:
         return pd.Series(dtype=float)
@@ -247,12 +285,11 @@ def build_seasonal_chart(
         )
 
     history_index = 0
-    current_values = None
+    ends = []
     for year in matrix.columns:
         year_int = int(year)
         values = matrix[year]
         if year_int == current_year:
-            current_values = values
             fig.add_trace(
                 go.Scatter(
                     x=plot_index,
@@ -280,6 +317,10 @@ def build_seasonal_chart(
                 )
             )
             history_index += 1
+        observed = seasonal_source.loc[seasonal_source.index.year == year_int]
+        if not observed.empty:
+            last = observed.index[-1]
+            ends.append(CurveEnd(last.replace(year=2001), last, float(observed.iloc[-1]), fig.data[-1].line.color))
 
     latest_date = clean.index.max()
     latest_key = latest_date.strftime("%m-%d")
@@ -298,23 +339,6 @@ def build_seasonal_chart(
                 hovertemplate="日期 %{customdata}<br>最新值: %{y:,.2f}<extra></extra>",
             )
         )
-        if current_values is not None:
-            fig.add_annotation(
-                x=latest_x,
-                y=float(clean.iloc[-1]),
-                text=f"{latest_date.date().isoformat()} 最新 {_format_number(float(clean.iloc[-1]), 1)}",
-                showarrow=True,
-                arrowhead=2,
-                arrowsize=0.8,
-                arrowwidth=1,
-                arrowcolor="#9a8a7c",
-                ax=42,
-                ay=-28,
-                bgcolor="rgba(255,255,255,0.86)",
-                bordercolor="rgba(160,145,130,0.35)",
-                borderwidth=1,
-                font=dict(size=12, color="#243447"),
-            )
 
     _apply_report_layout(fig, title, aspect=aspect)
     meta = _metric_snapshot(title, clean)["_raw"]
@@ -368,6 +392,7 @@ def build_seasonal_chart(
         ticks="outside",
         tickfont=dict(size=12),
     )
+    label_curve_ends(fig, ends, matrix.min().min(), matrix.max().max())
     meta.update(
         {
             "mode": mode,
@@ -535,6 +560,7 @@ def build_curve_snapshot_chart(
     fig = go.Figure()
     manifest_dates: list[str] = []
     snapshot_values: dict[str, list[float | None]] = {}
+    ends = []
     for offset in snapshot_offsets:
         label = str(offset.get("label", ""))
         days = int(offset.get("days", 0))
@@ -559,6 +585,8 @@ def build_curve_snapshot_chart(
             )
         )
         snapshot_values[label] = y_values
+        last = max(i for i, value in enumerate(y_values) if value is not None)
+        ends.append(CurveEnd(last, snap_date, y_values[last], fig.data[-1].line.color))
         manifest_dates.append(snap_date.date().isoformat())
 
     if not fig.data:
@@ -566,8 +594,10 @@ def build_curve_snapshot_chart(
 
     chart_title = title or f"{family_label}期限结构"
     _apply_report_layout(fig, chart_title, aspect=aspect)
-    fig.update_xaxes(title_text="", tickangle=0)
+    fig.update_xaxes(title_text="", tickangle=0, type="category", categoryorder="array", categoryarray=x_labels)
     fig.update_yaxes(title_text="value")
+    levels = [v for row in snapshot_values.values() for v in row if v is not None]
+    label_curve_ends(fig, ends, min(levels), max(levels))
     latest_values = snapshot_values.get("最新", [])
     structure_meta = _structure_metrics(plot_tenors, latest_values, snapshot_values.get("一周前")) if latest_values else {}
     return ChartArtifact(
@@ -744,6 +774,14 @@ def build_spread_structure_chart(
         hovermode="x unified",
     )
     week_row = next((row for row in snapshot_rows if row.get("label") == "一周前"), None)
+    ends = []
+    levels = [0.0]
+    for row in snapshot_rows:
+        last = max(i for i, value in enumerate(row["values"]) if value is not None)
+        color = SNAPSHOT_COLORS["最新"] if row is latest_row else SNAPSHOT_COLORS.get(row["label"], "#777777")
+        ends.append(CurveEnd(last, row["date"], row["values"][last], color))
+        levels.extend(value for value in row["values"] if value is not None)
+    label_curve_ends(fig, ends, min(levels), max(levels))
     structure_meta = _structure_metrics(
         plot_tenors,
         latest_row["values"],

@@ -434,6 +434,8 @@ class DashboardAnalysisService:
         if group not in ("market", "position"):
             raise ValueError("group must be market or position")
         choices = [name for _, name in families] if group == "market" else positions
+        if group == "position" and family == "聚烯烃篮子 − MOPJ":
+            family = POLYMER_MOPJ_CATEGORY
         if family is None:
             return {"group": group, "families": choices}
         if family not in choices or not 1 <= limit <= 5000:

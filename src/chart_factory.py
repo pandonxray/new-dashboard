@@ -143,8 +143,11 @@ def _delta(series: pd.Series, observations: int) -> float:
     return float(clean.iloc[-1] - clean.iloc[-observations - 1])
 
 
-def _window_for_years(years: int) -> int:
-    return int(252 * years)
+def _full_window_percentile(clean: pd.Series, years: int) -> float:
+    size = 252 * years
+    if len(clean) < size:
+        return np.nan
+    return percentile_of_value(clean, float(clean.iloc[-1]), size)
 
 
 def _metric_snapshot(label: str, series: pd.Series, reference_date: pd.Timestamp | None = None) -> dict[str, Any]:
@@ -177,9 +180,9 @@ def _metric_snapshot(label: str, series: pd.Series, reference_date: pd.Timestamp
         "d1": _delta(clean, 1),
         "d5": _delta(clean, 5),
         "d20": _delta(clean, 20),
-        "pct_1y": percentile_of_value(clean, latest_value, min(_window_for_years(1), len(clean))),
-        "pct_3y": percentile_of_value(clean, latest_value, min(_window_for_years(3), len(clean))),
-        "pct_5y": percentile_of_value(clean, latest_value, min(_window_for_years(5), len(clean))),
+        "pct_1y": _full_window_percentile(clean, 1),
+        "pct_3y": _full_window_percentile(clean, 3),
+        "pct_5y": _full_window_percentile(clean, 5),
         "zscore": zscore_of_value(clean, latest_value, min(60, len(clean))),
         "seasonal_deviation": seasonal.get("seasonal_deviation", np.nan),
         "latest_date": latest_date.date().isoformat(),
@@ -407,7 +410,7 @@ def _nearest_snapshot_date(index: pd.DatetimeIndex, target: pd.Timestamp) -> pd.
     prior = valid[valid <= target]
     if not prior.empty:
         return prior[-1]
-    return valid[0]
+    return None
 
 
 def _snapshot_date_for_offset(index: pd.DatetimeIndex, latest_date: pd.Timestamp, offset: Mapping[str, Any]) -> pd.Timestamp | None:
@@ -418,10 +421,9 @@ def _snapshot_date_for_offset(index: pd.DatetimeIndex, latest_date: pd.Timestamp
     observations = offset.get("observations")
     if observations is not None:
         lookback = max(int(observations), 0)
-        position = max(len(valid) - lookback - 1, 0)
-        return valid[position]
+        return valid[-lookback - 1] if len(valid) > lookback else None
     days = int(offset.get("days", 0))
-    target = pd.Timestamp(latest_date) - pd.Timedelta(days=days)
+    target = pd.Timestamp(latest_date) - pd.DateOffset(months=int(offset.get("months", 0)), days=days)
     return _nearest_snapshot_date(valid, target)
 
 
@@ -561,7 +563,7 @@ def build_curve_snapshot_chart(
     for offset in snapshot_offsets:
         label = str(offset.get("label", ""))
         days = int(offset.get("days", 0))
-        is_latest = days == 0 and offset.get("observations") is None
+        is_latest = days == 0 and not offset.get("months") and offset.get("observations") is None
         snap_date = _snapshot_date_for_offset(valid_frame.index, latest_date, offset)
         if snap_date is None:
             continue
@@ -651,7 +653,7 @@ def build_spread_structure_chart(
     for offset in snapshot_offsets:
         label = str(offset.get("label", ""))
         days = int(offset.get("days", 0))
-        is_latest = days == 0 and offset.get("observations") is None
+        is_latest = days == 0 and not offset.get("months") and offset.get("observations") is None
         snap_date = _snapshot_date_for_offset(valid_frame.index, latest_date, offset)
         if snap_date is None:
             continue
@@ -771,26 +773,52 @@ def metric_raw_snapshots(metrics: Mapping[str, pd.Series], reference_date: pd.Ti
     return {label: _metric_snapshot(label, series, reference_date=reference_date)["_raw"] for label, series in metrics.items()}
 
 
-def build_move_leaderboard(metrics: Mapping[str, pd.Series], window: int) -> pd.DataFrame:
-    rows: list[dict[str, Any]] = []
+def _move_group_columns(table: pd.DataFrame) -> pd.DataFrame:
+    group = table[["单位", "数据日期"]].copy()
+    unconfirmed = group["单位"].str.contains("待核|待确认|未知|未确认", regex=True)
+    group["单列指标"] = table["指标"].where(unconfirmed, "")
+    return group
+
+
+def move_leaderboard_groups(table: pd.DataFrame):
+    """Keep unconfirmed units in standalone panels until their units are verified."""
+    if table.empty:
+        return
+    keys = _move_group_columns(table)
+    for group, rows in table.groupby([keys[col] for col in keys], sort=False):
+        yield group, rows.reset_index(drop=True)
+
+
+def build_move_leaderboard(
+    metrics: Mapping[str, pd.Series], window: int, *, units: Mapping[str, str] | None = None
+) -> pd.DataFrame:
+    if window <= 0:
+        raise ValueError("报价期数必须大于零")
+    rows = []
     for label, series in metrics.items():
-        clean = _clean_series(series)
-        if clean.empty or len(clean) <= window:
+        clean = _clean_series(series).replace([np.inf, -np.inf], np.nan).dropna()
+        if not clean.empty:
+            clean = clean.loc[~clean.index.normalize().duplicated(keep="last")]
+        if len(clean) <= window:
             continue
-        move = float(clean.iloc[-1] - clean.iloc[-window - 1])
-        rows.append(
-            {
-                "指标": label,
-                f"{window}D变化": move,
-                "最新值": float(clean.iloc[-1]),
-                "数据日期": clean.index[-1].date().isoformat(),
-            }
-        )
+        unit = str((units or {}).get(label) or series.attrs.get("unit") or "单位待核").strip()
+        rows.append({
+            "指标": label, "单位": unit or "单位待核",
+            f"{window}D变化": float(clean.iloc[-1] - clean.iloc[-window - 1]),
+            "最新值": float(clean.iloc[-1]), "起始日期": clean.index[-window - 1].date().isoformat(),
+            "数据日期": clean.index[-1].date().isoformat(),
+        })
+    columns = ["组内排名", "指标", "单位", f"{window}D变化", "最新值", "起始日期", "数据日期"]
+    if not rows:
+        return pd.DataFrame(columns=columns)
     frame = pd.DataFrame(rows)
-    if frame.empty:
-        return frame
+    keys = _move_group_columns(frame)
+    frame["单列指标"] = keys["单列指标"]
     frame["绝对变化"] = frame[f"{window}D变化"].abs()
-    return frame.sort_values("绝对变化", ascending=False).drop(columns=["绝对变化"]).head(12)
+    frame = frame.sort_values(["数据日期", "单位", "单列指标", "绝对变化", "指标"],
+                              ascending=[False, True, True, False, True])
+    frame["组内排名"] = frame.groupby(["单位", "数据日期", "单列指标"]).cumcount() + 1
+    return frame.loc[frame["组内排名"] <= 12, columns].reset_index(drop=True)
 
 
 def build_move_leaderboard_chart(
@@ -798,24 +826,48 @@ def build_move_leaderboard_chart(
     window: int,
     chart_id: str,
     aspect: str = "PPT 16:9",
+    *,
+    units: Mapping[str, str] | None = None,
+    table: pd.DataFrame | None = None,
 ) -> ChartArtifact:
-    table = build_move_leaderboard(metrics, window)
-    title = f"{window}D变化排行榜"
+    table = build_move_leaderboard(metrics, window, units=units) if table is None else table
+    title = f"{window} 个有效报价期异动"
     if table.empty:
         return _placeholder_chart(chart_id, title, "数据缺失/样本不足", aspect)
-    display = table.copy()
-    for column in [f"{window}D变化", "最新值"]:
-        display[column] = display[column].map(_format_number)
-    fig = go.Figure(
-        data=[
-            go.Table(
-                header=dict(values=list(display.columns), fill_color="#f1f3f5", align="center", font=dict(size=15)),
-                cells=dict(values=[display[col] for col in display.columns], align="center", height=30, font=dict(size=14)),
-            )
-        ]
-    )
+    groups = list(move_leaderboard_groups(table))
+    meta = {"window": window, "source_label": "报告状态指标", "frequency": "有效报价期",
+            "formula": f"各指标末次报价减去此前第 {window} 次有效报价"}
+    if len(groups) == 1:
+        (unit, latest, single), _ = groups[0]
+        title += f" · {unit} · {latest}"
+        note = "单位待核，单项列示" if single else "按组内变动绝对值排序"
+        subtitle = f"{note}　|　起点取各指标此前第 {window} 次有效报价"
+        display = table.copy()
+        for column in [f"{window}D变化", "最新值"]:
+            display[column] = display[column].map(_format_number)
+        display = display.rename(columns={f"{window}D变化": "变动", "数据日期": "截止日期"})
+        meta.update(unit=unit, latest_date=latest)
+    else:
+        # Existing callers can request an unfiltered figure. Present group counts
+        # without placing numerical moves with incompatible units on the same image.
+        title += " · 可比组概览"
+        subtitle = "按单位和实际报价截止日分组"
+        display = pd.DataFrame([{"单位": key[0], "截止日期": key[1], "单列指标": key[2] or "—",
+                                 "展示指标数": len(group)} for key, group in groups])
+    measure = "指标" if "指标" in display.columns else "单位"
+    widths = [2.7 if c == measure else 1.5 if "日期" in c else 1 for c in display.columns]
+    fig = go.Figure(go.Table(
+        columnwidth=widths,
+        header=dict(values=["<b>" + c + "</b>" for c in display.columns], fill_color="#244759",
+                    align="left", font=dict(size=15, color="white"), height=36),
+        cells=dict(values=[display[c] for c in display.columns], align="left",
+                   fill_color=[["#ffffff" if i % 2 == 0 else "#f1f5f7" for i in range(len(display))]],
+                   line_color="#e1e8eb", height=35, font=dict(size=14, color="#243b4a")),
+    ))
     _apply_report_layout(fig, title, aspect=aspect, showlegend=False)
-    return ChartArtifact(chart_id=chart_id, title=title, fig=fig, meta={"window": window})
+    fig.update_layout(title=dict(text=f"{title}<br><sup>{subtitle}</sup>", x=0.035, xanchor="left"),
+                      margin=dict(l=42, r=42, t=95, b=28))
+    return ChartArtifact(chart_id=chart_id, title=title, fig=fig, meta=meta)
 
 
 def _json_default(value: Any) -> Any:
@@ -835,6 +887,10 @@ def export_report_charts(
     chart_results: list[ChartArtifact] | None = None,
     tables: Mapping[str, pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
+    import tempfile
+    import plotly.io as pio
+    from PIL import Image
+
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
     selected_ids = set(chart_ids or [])
@@ -843,6 +899,9 @@ def export_report_charts(
     exported: list[str] = []
     errors: list[str] = []
     skipped: list[dict[str, str]] = []
+    jobs = []
+    retried = []
+    batch_warning = ""
     configure_static_export_browser()
 
     for result in results:
@@ -868,22 +927,54 @@ def export_report_charts(
             "quality_warning": result.meta.get("quality_warning", ""),
             "freshness_diagnostics": result.meta.get("freshness_diagnostics", []),
         }
+        manifest.append(entry)
         if result.status != "ready" or not result.fig.data:
             reason = result.message or "没有可绘制的有效数据"
             skipped.append({"chart_id": result.chart_id, "title": result.title, "reason": reason})
             entry.update(status="missing", message=reason)
-            manifest.append(entry)
             continue
-        try:
-            result.fig.write_image(str(file_path), width=result.fig.layout.width, height=result.fig.layout.height, scale=2)
-            exported.append(str(file_path))
-        except Exception as exc:  # Plotly raises when kaleido is unavailable.
-            errors.append(f"{result.chart_id}: {exc}")
-            entry.update(status="export_error", message=str(exc))
-            manifest.append(entry)
-            continue
-        entry["output_path"] = str(file_path)
-        manifest.append(entry)
+        jobs.append((result, file_path, entry))
+
+    # An isolated directory makes partial batch output distinguishable from any
+    # previous export and keeps an existing file intact if its replacement fails.
+    with tempfile.TemporaryDirectory(prefix=".report-", dir=output_path) as staging:
+        pending = []
+        for i, (artifact, target, entry) in enumerate(jobs):
+            staged = Path(staging) / str(i) / target.name
+            staged.parent.mkdir()
+            pending.append((artifact, target, entry, staged))
+        batch = len(pending) >= 3 and callable(getattr(pio, "write_images", None))
+        if batch:
+            try:
+                figures = [item[0].fig for item in pending]
+                pio.write_images(figures, [item[3] for item in pending], format="png", scale=2,
+                                 width=[fig.layout.width for fig in figures],
+                                 height=[fig.layout.height for fig in figures])
+            except Exception as exc:
+                batch_warning = str(exc)
+        for artifact, target, entry, staged in pending:
+            complete = False
+            if batch and staged.is_file():
+                try:
+                    with Image.open(staged) as image:
+                        if image.format == "PNG":
+                            image.verify()
+                            complete = True
+                except (OSError, SyntaxError, ValueError):
+                    pass
+            try:
+                if not complete:
+                    if batch:
+                        retried.append(artifact.chart_id)
+                    artifact.fig.write_image(str(staged), width=artifact.fig.layout.width,
+                                             height=artifact.fig.layout.height, scale=2)
+                staged.replace(target)
+            except Exception as exc:
+                errors.append(f"{artifact.chart_id}: {exc}")
+                entry.update(status="export_error", message=str(exc))
+                continue
+            exported.append(str(target))
+            entry["output_path"] = str(target)
 
     (output_path / "chart_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2, default=_json_default), encoding="utf-8")
     summary = {
@@ -896,6 +987,8 @@ def export_report_charts(
         "skipped_count": len(skipped),
         "errors": errors,
         "error_count": len(errors),
+        "retried": retried,
+        "batch_warning": batch_warning,
     }
     (output_path / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2, default=_json_default), encoding="utf-8")
 

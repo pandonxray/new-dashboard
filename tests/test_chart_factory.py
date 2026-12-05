@@ -5,6 +5,22 @@ from pathlib import Path
 import plotly.graph_objects as go
 
 from src.chart_factory import ChartArtifact, _structure_metrics, build_curve_snapshot_chart, build_seasonal_chart, export_report_charts
+from src.chart_factory import _snapshot_date_for_offset
+from src.chart_factory import metric_raw_snapshots
+
+
+def test_short_history_does_not_get_a_multiyear_percentile():
+    data = pd.Series(range(310), index=pd.bdate_range("2020-01-01", periods=310))
+    actual = metric_raw_snapshots({"sample": data})["sample"]
+    assert actual["pct_1y"] == 100 and pd.isna(actual["pct_3y"]) and pd.isna(actual["pct_5y"])
+
+
+def test_curve_offsets_use_calendar_months_and_skip_unavailable_history():
+    dates = pd.to_datetime(["2024-02-29", "2024-03-28", "2024-03-31"])
+    assert _snapshot_date_for_offset(dates, dates[-1], {"months": 1}) == dates[0]
+    assert _snapshot_date_for_offset(dates, dates[-1], {"observations": 1}) == dates[1]
+    assert _snapshot_date_for_offset(dates, dates[-1], {"observations": 3}) is None
+    assert _snapshot_date_for_offset(dates, dates[-1], {"months": 3}) is None
 
 
 def test_structure_metrics_are_objective_and_use_week_comparison():

@@ -3,6 +3,8 @@ import pytest
 
 from src.dashboard import _series_groups
 from src.industry_engine import (
+    NETBACK_WEIGHTS,
+    NORMALIZED_NETBACK,
     POWDER_REGION_METRICS,
     build_pp_powder_price_dashboard,
     build_propylene_profit_dashboard,
@@ -146,6 +148,9 @@ def test_composites_stop_at_last_complete_date_without_filling_or_reweighting_co
     assert result["下游综合利润"].dropna().index[-1] == index[0]
     assert pd.isna(result.loc[index[1], "综合净回值"])
     assert result["综合净回值"].dropna().index[-1] == index[0]
+    pd.testing.assert_series_equal(result[NORMALIZED_NETBACK],
+                                   result["综合净回值"] / sum(NETBACK_WEIGHTS.values()), check_names=False)
+    assert "七项均有有效报价" in meta.set_index("metric").loc[NORMALIZED_NETBACK, "formula"]
     profit_note = meta.set_index("metric").loc["下游综合利润", "quality_warning"]
     assert all(name in profit_note for name in ("2026-09-30", "酚酮综合利润", "粉料利润", "2026-09-28"))
     assert "环氧氯丙烷" not in profit_note

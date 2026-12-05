@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 
 from src.risk_engine import (
     build_risk_report,
@@ -13,6 +14,21 @@ from src.risk_engine import (
 def test_max_drawdown_negative():
     series = pd.Series([100, 110, 90, 95])
     assert max_drawdown(series) < 0
+
+
+def test_spread_drawdown_uses_price_units_even_when_a_window_is_positive():
+    report = build_risk_report(pd.Series([-10., 50., 40., 20.]), {"mdd_windows": [3]})
+    assert report["max_drawdown"]["full"] == report["max_drawdown"][3] == -30.
+    positive = build_risk_report(pd.Series([50., 40., 20.]), {"return_basis": "diff"})
+    assert positive["return_basis"] == "diff" and positive["max_drawdown"]["full"] == -30.
+
+
+def test_multi_period_var_uses_endpoint_return():
+    price = pd.Series([100., 50., 100.])
+    var, es, basis = var_es_over_window(price, 2, horizon=2)
+    assert basis == "pct_change"
+    assert var == es == pytest.approx(0.)
+    assert build_risk_report(price, {"var_horizons": [2]})["var"]["2D_95"] == pytest.approx(var)
 
 
 def test_summary_has_keys():

@@ -89,7 +89,7 @@ def render_series_view(clean, title, unit, workbook, cutoff, formula, view, scop
         st.dataframe(clean.rename(title).sort_index(ascending=False), use_container_width=True)
 
 
-def _quote_summary(clean, title, unit, formula):
+def quote_summary(clean, title, unit, formula):
     if clean.empty:
         st.subheader(title)
         st.caption(formula)
@@ -137,13 +137,16 @@ def render_workbench(page, workbook, sources, portfolios, strategies, downstream
         if frame.empty or not groups:
             st.info("该数据来源没有有效指标。")
             return
-        group = controls[1].selectbox("指标分类", list(groups), key=f"wb_group_{source}")
-        metric = controls[2].selectbox("品种、地区或牌号", groups[group], key=f"wb_metric_{source}_{group}")
+        group = controls[1].selectbox("指标分类", ["全部", *groups], key=f"wb_group_{source}")
+        options = list(dict.fromkeys(name for names in groups.values() for name in names)) if group == "全部" else groups[group]
+        preferred = next((name for name in options if str(name).startswith("丙烯：") and "山东" in str(name)), options[0])
+        metric = controls[2].selectbox("搜索品种、地区或牌号", options, index=options.index(preferred),
+                                      key=f"wb_metric_{source}_{group}")
         metadata = resolve_metric_metadata(source, metric)
         unit = frame.attrs.get("column_units", {}).get(metric) or metadata["unit"]
         clean = frame[metric].loc[:pd.Timestamp(cutoff)].dropna()
         formula = f"{SOURCE_LABELS[source]} · {metric}"
-        _quote_summary(clean, metric, unit, formula)
+        quote_summary(clean, metric, unit, formula)
         view = st.radio("分析视图", ["历史走势", "季节性"], horizontal=True, key="wb_spot_view")
         render_series_view(clean, metric, unit, workbook, cutoff, formula, view)
         return
@@ -205,7 +208,7 @@ def render_workbench(page, workbook, sources, portfolios, strategies, downstream
         series, title, formula = frame[m], f"{curve_title} {m}月", formulas[m]
 
     clean = series.loc[:pd.Timestamp(cutoff)].dropna()
-    _quote_summary(clean, title, unit, formula)
+    quote_summary(clean, title, unit, formula)
     views = ["逐月结构", "结构变化", "历史走势", "季节性"]
     view_key = f"wb_view_{page}"
     if page == "品种行情" and mode == "自定义两月价差":

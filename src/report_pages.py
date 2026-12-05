@@ -38,6 +38,8 @@ from .data_freshness import (
     latest_reference_date,
 )
 from .metric_metadata import resolve_metric_metadata
+from .monthly_research import MONTHS, position_months
+from .portfolio_engine import POLYMER_MOPJ_CATEGORY, polymer_mopj_label
 from .season_legend import freeze_season, show_chart
 from .static_export import configure_static_export_browser
 
@@ -446,6 +448,28 @@ def _chart_from_spec(
     title = str(spec.get("title", chart_id))
     source = str(spec.get("source", ""))
     frame = frames.get(source, pd.DataFrame())
+    if chart_type == "weekly_research":
+        from .weekly_research import weekly_research_chart
+
+        return weekly_research_chart(chart_id, frames, aspect, l_percent=int(spec.get("l_percent", 50)))
+    if chart_type == "position_curve":
+        category = spec["category"]
+        weight = int(spec.get("l_percent", 50))
+        if category == POLYMER_MOPJ_CATEGORY:
+            title = polymer_mopj_label(weight)
+        monthly, _, formulas = position_months(frames, frames.get("portfolios", pd.DataFrame()),
+                                               frames.get("strategies", pd.DataFrame()), category, weight)
+        data = monthly.add_prefix(f"{category}_")
+        chart = build_spread_structure_chart(
+            category, MONTHS, snapshot_offsets, data, title=f"{title} · 逐月结构", chart_id=chart_id,
+            display_family=title, aspect=aspect,
+            tenor_mode="calendar_month" if structure_anchor == "当前自然月" else "data_latest_month",
+        )
+        if chart.status != "ready":
+            return chart
+        chart = _attach_metric_metadata(chart, "derived", category, title, formulas.get("01") or category)
+        inputs = [("derived", str(col), data[col]) for col in data]
+        return _attach_freshness_diagnostics(chart, inputs, frames)
     anchor_date = None
     if spec.get("dynamic_tenor") or any("tenor_offset" in spec.get(leg, {}) for leg in ("left", "right")):
         anchor_date = _seasonal_anchor(spec, frames, structure_anchor)
@@ -675,6 +699,11 @@ def _section_tile_figure(artifact: ChartArtifact, width: int, height: int):
     fig = type(artifact.fig)(artifact.fig)
     compact = height < 350
     annotations = list(fig.layout.annotations or ())
+    # Research cards print the source/method below the tile; the standalone
+    # figures place that same line outside the plot with a negative pixel shift.
+    annotations = [a for a in annotations if not (
+        a.xref == "paper" and a.yref == "paper" and (a.yshift or 0) < 0 and artifact.meta.get("first_date")
+    )]
     quality_note = str(artifact.meta.get("quality_warning") or "")
     if quality_note:
         annotations = [a for a in annotations if not (
@@ -684,18 +713,72 @@ def _section_tile_figure(artifact: ChartArtifact, width: int, height: int):
     if compact:
         annotations = [a for a in annotations if not str(a.text).startswith(("最高 ", "最低 "))]
     fig.layout.annotations = annotations
-    ends = [a for a in fig.layout.annotations if a.showarrow and "<br><b>" in str(a.text)]
+    table = next((trace for trace in fig.data if trace.type == "table"), None)
+    if table is not None and len(fig.data) == 1:
+        row_count = max((len(column) for column in table.cells.values), default=0)
+        row_height = min(41, (height - 10) // max(row_count + 1, 1))
+        size = min(13 if compact else 15, max(9, row_height - 6))
+        if artifact.meta.get("rows") and "position" in artifact.meta["rows"][0]:
+            quote = str(artifact.meta.get("latest_date") or "")[-5:]
+            prior = str(artifact.meta.get("reference_date") or "无")[-5:]
+            table.columnwidth = [2.43, .83, 1.2, 1.2, .97]
+            table.header.values = [f"<b>{x}</b>" for x in ("头寸", "交割月", f"报价 {quote}", f"参照 {prior}", "周变动")]
+        table.header.update(height=row_height, font_size=size)
+        table.cells.update(height=row_height, font_size=size)
+        fig.update_layout(width=width, height=height, title_text="", showlegend=False,
+                          margin=dict(l=1, r=1, t=2, b=2, autoexpand=False))
+        return fig
+    ends = [a for a in fig.layout.annotations if a.showarrow and a.xref == "x" and a.yref == "y"
+            and "<br><b>" in str(a.text)]
+    paper_ends = [a for a in fig.layout.annotations if a.xref == "paper" and a.yref == "paper"
+                  and isinstance(a.x, (int, float)) and a.x > 1 and not a.showarrow]
+    horizontal_bars = [trace for trace in fig.data if trace.type == "bar" and trace.orientation == "h"]
     top, bottom = (13, 62) if compact else (17, 58)
+    if compact and sum(t.showlegend is not False for t in fig.data) > 5:
+        bottom = 74
+    if fig.layout.showlegend is False:
+        bottom = 30
+    left = 56
     right = (132 if compact else 110) if ends else 16
+    if horizontal_bars:
+        longest = max((len(str(v)) for trace in horizontal_bars for v in trace.y), default=0)
+        left, right = max(64, min(int(width * .3), longest * 12 + 12)), 56
+        for trace in horizontal_bars:
+            trace.textfont.size = 12
+    if artifact.meta.get("rows") and fig.layout.yaxis.ticktext:
+        left, right = 85, 30
+        for trace in fig.data:
+            if trace.type == "scatter" and "text" in (trace.mode or ""):
+                trace.textfont.size = 12
+    if paper_ends:
+        right = 138
+        for a in paper_ends:
+            a.update(font_size=11, borderpad=2, yanchor="middle")
+        # The positions were computed within each subplot's own data extent.
+        # Preserve each subplot domain and fan close labels apart in that domain.
+        plot_height = max(1, height - top - bottom)
+        axes = fig.select_yaxes()
+        for axis in axes:
+            lo, hi = axis.domain or (0, 1)
+            labels = sorted((a for a in paper_ends if lo <= a.y <= hi), key=lambda a: a.y)
+            if len(labels) == 2 and (labels[1].y - labels[0].y) * plot_height < 33:
+                half = min(16.5 / plot_height, (hi - lo) / 4)
+                middle = float(np.clip((labels[0].y + labels[1].y) / 2, lo + 2*half, hi - 2*half))
+                labels[0].y, labels[1].y = middle - half, middle + half
     fig.update_layout(
         width=width, height=height, title_text="",
-        margin=dict(l=56, r=right, t=top, b=bottom, autoexpand=False),
+        margin=dict(l=left, r=right, t=top, b=bottom, autoexpand=False),
         font=dict(size=12, color="#334859"), paper_bgcolor="white",
-        legend=dict(orientation="h", x=0, xanchor="left", y=0.01, yanchor="bottom",
-                    yref="container", font=dict(size=11), itemwidth=30, bgcolor="white"),
+        legend=dict(orientation="h", x=.04, xref="container", xanchor="left", y=0.01, yanchor="bottom",
+                    yref="container", font=dict(size=11), itemwidth=30, bgcolor="rgba(255,255,255,0)"),
     )
     fig.update_xaxes(tickfont_size=11, title_text="", automargin=False)
     fig.update_yaxes(tickfont_size=11, title_font_size=12, title_standoff=4, automargin=False)
+    if artifact.meta.get("latest_values") and artifact.meta.get("first_date"):
+        fig.update_xaxes(tickformat="%m月", dtick="M2" if compact else "M1",
+                         range=[artifact.meta["first_date"], artifact.meta["latest_date"]])
+    if paper_ends:
+        fig.update_yaxes(nticks=3, tickformat=",.0f")
     axis = fig.layout.xaxis
     month_ticks = list(axis.categoryarray or axis.ticktext or ())
     if month_ticks and all(str(t)[-2:].isdigit() for t in month_ticks):
@@ -778,6 +861,8 @@ def _build_section_contact_sheet(
         details = [str(meta[key]) for key in ("source_label", "unit") if meta.get(key)]
         if meta.get("latest_date"):
             details.append(f"报价截至 {meta['latest_date']}")
+        if meta.get("reference_date"):
+            details.append(f"参照 {meta['reference_date']}")
         for key, label_text, number_format in (("d5", "5D", "+,.1f"), ("pct_3y", "3Y分位", ".1f")):
             value = meta.get(key)
             if value is not None and pd.notna(value):
@@ -790,11 +875,23 @@ def _build_section_contact_sheet(
                       _fit_sheet_text(draw, caption, detail, inner_width * scale), font=detail, fill="#526878")
         chart_top = top + (54 if caption else 38)
         chart_bottom = bottom - 6
-        quality = str(meta.get("quality_warning") or "")
-        if quality:
+        footnotes = []
+        if meta.get("first_date") and any((a.yshift or 0) < 0 for a in (artifact.fig.layout.annotations or ())):
+            method = str(meta.get("formula") or "")
+            if meta.get("position_label"):
+                method = str(meta["position_label"]) + "　" + method
+            if meta.get("contributions"):
+                method = f"期初 {meta['start_value']:,.2f} → 期末 {meta['end_value']:,.2f}。　" + method
+            if meta.get("rows") and "q10" in meta["rows"][0]:
+                method = "圆点为当日月差，灰线为近一年 P10–P90。　" + method
+            if method:
+                footnotes.append((method, "#536978"))
+        if meta.get("quality_warning"):
+            footnotes.append((str(meta["quality_warning"]), "#805427"))
+        for note, color in reversed(footnotes):
             # Keep the complete qualification visible, including Chinese text with no spaces.
             lines, line = [], ""
-            for char in quality:
+            for char in note:
                 if line and draw.textlength(line + char, font=detail) > inner_width * scale:
                     lines.append(line)
                     line = ""
@@ -804,7 +901,7 @@ def _build_section_contact_sheet(
             chart_bottom -= 16 * len(lines)
             for i, line in enumerate(lines):
                 draw.text(((left + 11) * scale, (chart_bottom + 16 * i) * scale),
-                          line, font=detail, fill="#805427")
+                          line, font=detail, fill=color)
         fig = _section_tile_figure(artifact, inner_width, chart_bottom - chart_top)
         try:
             png_bytes = _figure_to_png_bytes(fig, aspect=aspect, scale=scale)
@@ -851,9 +948,14 @@ def _render_chart_card(
         st.warning(str(metadata["freshness_message"]))
     if metadata.get("quality_warning"):
         st.warning(str(metadata["quality_warning"]))
+    chart_key = f"report_chart_{element_key}"
+    if (artifact.fig.layout.meta or {}).get("season_current"):
+        saved = st.session_state.setdefault("report_year_selections", {}).get(chart_key)
+        if saved and st.session_state.get(chart_key) is None:
+            st.session_state[chart_key] = saved
     view = show_chart(
         artifact.fig,
-        key=f"report_chart_{element_key}",
+        key=chart_key,
         config={
             "displaylogo": False,
             "toImageButtonOptions": {
@@ -865,6 +967,13 @@ def _render_chart_card(
             },
         },
     )
+    if (artifact.fig.layout.meta or {}).get("season_current"):
+        state = st.session_state.get(chart_key) or {}
+        saved = st.session_state["report_year_selections"]
+        if state.get("hidden"):
+            saved[chart_key] = state
+        elif state:
+            saved.pop(chart_key, None)
     artifact = replace(artifact, fig=freeze_season(artifact, view).fig)
     _meta_strip(artifact)
     diagnostics = [item for item in metadata.get("freshness_diagnostics", []) if item.get("status") in {"stale", "missing"}]
@@ -918,6 +1027,10 @@ def _render_chart_card(
 
 
 def _show_export_result(result: dict[str, Any]) -> None:
+    if result.get("retried"):
+        st.info(f"已对 {len(result['retried'])} 张未完成的批量图片逐张重试。")
+    if result.get("batch_warning"):
+        st.warning(f"批量渲染提示：{result['batch_warning']}")
     if result["errors"]:
         st.error("图表导出失败：" + "；".join(result["errors"]))
     if result.get("skipped"):
@@ -963,6 +1076,9 @@ def _render_weekly_section(
 ) -> list[ChartArtifact]:
     title = section.get("title", section.get("id", ""))
     st.markdown(f"#### {title}")
+    ready_count = sum(artifact.status == "ready" and bool(artifact.fig.data) for artifact in artifacts)
+    stale_count = sum(artifact.meta.get("freshness_status") == "warning" for artifact in artifacts)
+    st.caption(f"{ready_count} 张有效图 · {len(artifacts) - ready_count} 张缺图 · {stale_count} 张有滞后提示")
     actions = st.container()
     displayed = []
     section_key = str(section.get("id", title))
@@ -1000,30 +1116,128 @@ def _render_research_selection(workbook_path, output_dir, aspect):
 
 
 def _render_controls(page_type: str, workbook_path: str, on_refresh) -> tuple[str, str, str, bool]:
-    st.markdown(f"### {'周报出图' if page_type == 'weekly' else '日报出图'}")
-    col1, col2, col3, col4, col5 = st.columns([1, 1, 1.2, 2, 1])
-    with col1:
-        if st.button("重新读取工作簿", key=f"{page_type}_refresh_excel"):
-            ok = on_refresh()
-            st.session_state[f"{page_type}_last_refresh"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            st.success("已重新读取" if ok else "读取未完成")
-            st.rerun()
-    with col2:
-        aspect = st.selectbox("图表比例", list(ASPECT_SIZES), key=f"{page_type}_aspect")
-    with col3:
-        structure_anchor = st.selectbox(
-            "结构与动态合约月份锚点",
-            ["数据最新日期", "当前自然月"],
-            key=f"{page_type}_structure_anchor",
-        )
-    with col4:
+    weekly = page_type == "weekly"
+    heading, action = st.columns([3, 1])
+    heading.subheader("周报出图" if weekly else "日报出图")
+    export_all = action.button("导出整份周报" if weekly else "导出整份日报", key=f"{page_type}_export_all")
+    with st.expander("出图设置与工作簿"):
+        left, right = st.columns(2)
+        aspect = left.selectbox("图表比例", list(ASPECT_SIZES), key=f"{page_type}_aspect")
+        structure_anchor = right.selectbox("结构与动态合约月份锚点", ["数据最新日期", "当前自然月"],
+                                           key=f"{page_type}_structure_anchor")
         default_dir = str(Path("outputs") / "report_charts" / page_type)
         output_dir = st.text_input("导出目录", value=default_dir, key=f"{page_type}_output_dir")
-    with col5:
-        export_all = st.button("导出本页所有图", key=f"{page_type}_export_all")
-    last_refresh = st.session_state.get(f"{page_type}_last_refresh", "本次会话未刷新")
-    st.caption(f"数据文件：{workbook_path} ｜ 最近一次刷新：{last_refresh}")
+        last_refresh = st.session_state.get(f"{page_type}_last_refresh", "本次会话未刷新")
+        st.caption(f"数据文件：{workbook_path} ｜ 最近一次刷新：{last_refresh}")
+        if st.button("重新读取工作簿", key=f"{page_type}_refresh_excel"):
+            if on_refresh():
+                st.session_state[f"{page_type}_last_refresh"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                st.rerun()
+            else:
+                st.warning("读取未完成")
     return output_dir, aspect, structure_anchor, export_all
+
+
+def _report_metric_units(config, metrics):
+    units = {}
+    for spec in config.get("state_metrics", []):
+        label = str(spec.get("label", spec.get("id", "")))
+        metric = metrics.get(label)
+        key = metric.name if metric is not None and metric.name else spec.get("id", label)
+        units[label] = resolve_metric_metadata(str(spec.get("source", "")), str(key), label=label)["unit"]
+    return units
+
+
+def _saved_weekly_view(artifact, section_key, index):
+    """Reapply a previously previewed chapter's year choices when exporting the entire report."""
+    import hashlib
+    from .season_legend import visible_season
+
+    widget = f"report_chart_weekly_{section_key}_{index}_{artifact.chart_id}"
+    saved = st.session_state.get("report_year_selections", {}).get(widget)
+    if not saved or not saved.get("hidden"):
+        return artifact
+    token = hashlib.sha256(artifact.fig.to_json().encode()).hexdigest()[:16]
+    if saved.get("chart") != token:
+        return artifact
+    return replace(artifact, fig=freeze_season(artifact, visible_season(artifact.fig, set(saved["hidden"]))).fig)
+
+
+def _weekly_report(report_config, frames, output_dir, aspect, structure_anchor, workbook_path, export_all):
+    from .research_workbench import select_polymer_weight, weekly_pins
+
+    content = st.radio("周报内容", ["原有模板", "本周选图", "模板与选图"], horizontal=True, key="weekly_scope")
+    sections = list(report_config.get("weekly", {}).get("sections", [])) if content != "本周选图" else []
+    pins = list(weekly_pins(workbook_path).values()) if content != "原有模板" else []
+    labels = {s["id"]: f"{s.get('title', s['id'])} · {len(s.get('charts', []))} 图" for s in sections}
+    if content != "原有模板":
+        labels["research_pins"] = f"本周选图 · {len(pins)} 图"
+    if not labels:
+        st.info("当前周报没有配置章节。")
+        return []
+    if len(labels) > 1:
+        labels["__all__"] = "全部章节"
+        selected = st.selectbox("预览章节", list(labels), format_func=labels.get, key="weekly_preview_section")
+    else:
+        selected = next(iter(labels))
+    total = sum(len(s.get("charts", [])) for s in sections) + len(pins)
+    st.caption(f"整份周报包含所选内容范围内的全部 {total} 个图位，当前章节可单独复制或导出单图。")
+    chart_specs = report_config.get("charts", {})
+    if any(chart_specs.get(key, {}).get("type") in {"weekly_research", "position_curve"}
+           for section in sections for key in section.get("charts", [])):
+        with st.expander("周报固定头寸配方"):
+            weight = select_polymer_weight(st, "weekly_position_l_weight")
+        chart_specs = {key: {**spec, "l_percent": weight} if spec.get("type") in {"weekly_research", "position_curve"}
+                       else spec for key, spec in chart_specs.items()}
+
+    results = []
+    for section in sections:
+        key = section["id"]
+        visible = selected in (key, "__all__")
+        if not visible and not export_all:
+            continue
+        artifacts = _build_section_artifacts(section, chart_specs, frames, report_config.get("snapshot_offsets", []),
+                                             aspect, structure_anchor)
+        if visible:
+            artifacts = _render_weekly_section(section, artifacts, output_dir, aspect)
+        else:
+            artifacts = [_saved_weekly_view(a, key, i) for i, a in enumerate(artifacts)]
+        results.extend(artifacts)
+    if content != "原有模板":
+        if selected in ("research_pins", "__all__"):
+            results.extend(_render_research_selection(workbook_path, output_dir, aspect))
+        elif export_all:
+            results.extend(_saved_weekly_view(a, "research_pins", i) for i, a in enumerate(pins))
+    return results
+
+
+def _daily_rankings(metrics, units, output_dir, aspect, export_all):
+    import hashlib
+    from .chart_factory import move_leaderboard_groups
+
+    st.markdown("#### 日度异动")
+    window = st.radio("变化窗口", [1, 5, 20], format_func=lambda value: f"{value} 个有价期",
+                      horizontal=True, key="daily_move_window")
+    table = build_move_leaderboard(metrics, window, units=units)
+    groups = dict(move_leaderboard_groups(table))
+    if not groups:
+        st.info(f"没有指标具备 {window + 1} 次有效报价。")
+        return [], {f"move_leaderboard_{window}d": table}
+    selected = st.selectbox("可比组", list(groups), key="daily_move_group",
+                            format_func=lambda g: f"{g[0]} · 截至 {g[1]}" + (f" · {g[2]}" if g[2] else ""))
+    st.caption(f"共 {len(groups)} 个报价组。整份日报导出本窗口全部组，每组一张图；每组最多列出 12 项。")
+    results = []
+    for key, group in groups.items():
+        if key != selected and not export_all:
+            continue
+        unit, date, single = key
+        token = hashlib.sha256(f"{unit}|{single}".encode()).hexdigest()[:8]
+        chart_id = f"move_leaderboard_{window}d_{date}_{token}"
+        artifact = build_move_leaderboard_chart(metrics, window, chart_id, aspect, table=group)
+        if key == selected:
+            artifact = _render_chart_card("daily", artifact, output_dir, aspect)
+        results.append(artifact)
+    return results, {f"move_leaderboard_{window}d": table}
 
 
 def render_report_page(
@@ -1039,81 +1253,48 @@ def render_report_page(
 ) -> None:
     frames = _report_frames(sources, portfolios, basis_formula_df, merged_for_formula, strategy_df)
     output_dir, aspect, structure_anchor, export_all = _render_controls(page_type, workbook_path, on_refresh)
-
-    pinned = []
-    if page_type == "weekly":
-        scope = st.radio("周报内容", ["原有模板", "本周选图", "模板与选图"], horizontal=True, key="weekly_scope")
-        if scope != "原有模板":
-            pinned = _render_research_selection(workbook_path, output_dir, aspect)
-        if scope == "本周选图":
-            if export_all and pinned:
-                _show_export_result(export_report_charts("weekly", output_dir, chart_results=pinned))
-            return
     metrics = _metric_series_map(report_config, frames)
-    ref_date = _reference_date(metrics)
-    state_matrix = build_state_matrix(metrics, reference_date=ref_date)
-    freshness = _freshness_report(report_config, frames)
-    raw = metric_raw_snapshots(metrics, reference_date=ref_date)
-    leaderboards = {f"move_leaderboard_{window}d": build_move_leaderboard(metrics, window) for window in (1, 5, 20)}
-
-    st.markdown("#### 顶部状态矩阵")
-    st.dataframe(state_matrix, use_container_width=True, hide_index=True)
-
-    if page_type == "daily":
-        st.markdown("#### 数据新鲜度")
-        st.dataframe(freshness, use_container_width=True, hide_index=True)
-        st.markdown("#### 日度变化排行榜")
-        cols = st.columns(3)
-        for col, window in zip(cols, (1, 5, 20)):
-            with col:
-                table = leaderboards[f"move_leaderboard_{window}d"].copy()
-                if table.empty:
-                    st.info(f"{window}D样本不足")
-                else:
-                    st.caption(f"{window}D变化")
-                    st.dataframe(table, use_container_width=True, hide_index=True)
-        st.markdown("#### 客观提示")
-        st.dataframe(_objective_notes(raw), use_container_width=True, hide_index=True)
-
-    chart_results: list[ChartArtifact] = list(pinned)
-    if page_type == "daily":
-        for window in (1, 5, 20):
-            chart_results.append(build_move_leaderboard_chart(metrics, window, chart_id=f"move_leaderboard_{window}d", aspect=aspect))
-
-    page_cfg = report_config.get(page_type, {})
-    chart_specs = report_config.get("charts", {})
-    snapshot_offsets = report_config.get("snapshot_offsets", [])
-    for section in page_cfg.get("sections", []):
-        if page_type == "weekly":
-            section_artifacts = _build_section_artifacts(
-                section,
-                chart_specs,
-                frames,
-                snapshot_offsets,
-                aspect,
-                structure_anchor,
-            )
-            chart_results.extend(_render_weekly_section(section, section_artifacts, output_dir, aspect))
-            continue
-
-        st.markdown(f"#### {section.get('title', section.get('id', ''))}")
-        if section.get("description"):
-            st.caption(str(section.get("description")))
-        section_key = str(section.get("id", "section"))
-        for chart_idx, chart_id in enumerate(section.get("charts", [])):
-            spec = chart_specs.get(chart_id)
-            if spec is None:
-                st.info(f"{chart_id}: 数据缺失/未找到配置")
+    units = _report_metric_units(report_config, metrics)
+    tables = {}
+    if page_type == "weekly":
+        results = _weekly_report(report_config, frames, output_dir, aspect, structure_anchor, workbook_path, export_all)
+    else:
+        results, tables = _daily_rankings(metrics, units, output_dir, aspect, export_all)
+        seen = set()
+        for section in report_config.get("daily", {}).get("sections", []):
+            unique = [chart for chart in section.get("charts", []) if chart not in seen]
+            if not unique:
                 continue
-            artifact = _chart_from_spec(chart_id, spec, frames, snapshot_offsets, aspect, structure_anchor)
-            render_key = f"{page_type}_{section_key}_{chart_idx}_{chart_id}"
-            chart_results.append(_render_chart_card(page_type, artifact, output_dir, aspect, render_key=render_key))
+            st.markdown(f"#### {section.get('title', section.get('id', ''))}")
+            if section.get("description"):
+                st.caption(str(section["description"]))
+            artifacts = _build_section_artifacts({**section, "charts": unique}, report_config.get("charts", {}),
+                                                 frames, report_config.get("snapshot_offsets", []), aspect,
+                                                 structure_anchor)
+            for artifact in artifacts:
+                seen.add(artifact.chart_id)
+                results.append(_render_chart_card("daily", artifact, output_dir, aspect))
 
-    tables = {
-        "state_matrix": state_matrix,
-        "freshness_report": freshness,
-        **leaderboards,
-    }
+    show_tables = st.checkbox("查看状态矩阵与数据覆盖", key=f"{page_type}_show_tables")
+    if show_tables or export_all:
+        reference = _reference_date(metrics)
+        state_matrix = build_state_matrix(metrics, reference_date=reference)
+        freshness = _freshness_report(report_config, frames)
+        tables.update(state_matrix=state_matrix, freshness_report=freshness)
+        if show_tables:
+            st.markdown("#### 状态矩阵")
+            st.dataframe(state_matrix, use_container_width=True, hide_index=True)
+            st.markdown("#### 数据覆盖")
+            st.dataframe(freshness, use_container_width=True, hide_index=True)
+            if page_type == "daily":
+                st.markdown("#### 客观提示")
+                st.dataframe(_objective_notes(metric_raw_snapshots(metrics, reference_date=reference)),
+                             use_container_width=True, hide_index=True)
     if export_all:
-        result = export_report_charts(page_type, output_dir, chart_results=chart_results, tables=tables)
-        _show_export_result(result)
+        if not results:
+            st.warning("当前内容范围内没有可导出的图表。")
+            return
+        if page_type == "weekly":
+            tables.update({f"move_leaderboard_{n}d": build_move_leaderboard(metrics, n, units=units)
+                           for n in (1, 5, 20)})
+        _show_export_result(export_report_charts(page_type, output_dir, chart_results=results, tables=tables))

@@ -15,7 +15,7 @@ L_MINUS_PP = "L − PP"
 def market_families(sources):
     families = {}
     for source in ("wind", "manual"):
-        for column in sources[source]:
+        for column in sources.get(source, ()):
             match = re.fullmatch(r"([A-Za-z]+)(0[1-9]|1[0-2])", str(column))
             if match:
                 product, month = match.groups()
@@ -36,16 +36,24 @@ def strategy_month(name):
 def position_months(sources, portfolios, strategies, category, weight=50, fx="USDCHY"):
     """Return monthly observations, unit and exact per-month formulas."""
     if category == L_MINUS_PP:
+        families = market_families(sources)
+        if ("wind", "L") not in families or ("wind", "PP") not in families:
+            return pd.DataFrame(), "元/吨", {}
         left = market_months(sources, "wind", "L")
         right = market_months(sources, "wind", "PP")
         common = left.columns.intersection(right.columns)
         return left[common] - right[common], "元/吨", {m: f"L{m} − PP{m}" for m in common}
-    selected = strategies[strategies["Category"] == category]
     if category == POLYMER_MOPJ_CATEGORY:
         selected = polymer_mopj_strategies(weight, fx)
         if weight != 50:
-            legs = sources["wind"].join(sources["manual"], how="outer")
+            domestic = sources.get("wind", pd.DataFrame())
+            manual = sources.get("manual", pd.DataFrame())
+            legs = domestic.combine_first(manual)
             portfolios = build_portfolios(legs, selected)
+    elif "Category" in strategies:
+        selected = strategies[strategies["Category"] == category]
+    else:
+        return pd.DataFrame(), "", {}
     mapping, formulas = {}, {}
     for row in selected.itertuples():
         month = strategy_month(row.StrategyName)

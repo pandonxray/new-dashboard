@@ -24,7 +24,7 @@ async function draw(args) {
     wired = true;
     plot.on("plotly_legendclick", event => {
       const year = plot.data[event.curveNumber].legendgroup;
-      if (!/^\d{4}$/.test(year)) return true;
+      if (!/^\d{4}$/.test(year) && year !== "season_thirds") return true;
       if (hidden.has(year)) hidden.delete(year); else hidden.add(year);
       send("setComponentValue", {dataType:"json", value:{chart, hidden:[...hidden]}});
       return false;

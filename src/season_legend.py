@@ -13,13 +13,14 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from .chart_factory import CurveEnd, label_curve_ends
+from .research_charts import update_season_reference
 
 
 @st.cache_resource
-def _component_files():
+def _component_files(template):
     folder = tempfile.TemporaryDirectory(prefix="trade-season-")
     root = Path(folder.name)
-    shutil.copyfile(Path(__file__).with_name("season_legend.html"), root / "index.html")
+    (root / "index.html").write_text(template, encoding="utf-8")
     shutil.copyfile(Path(plotly.__file__).parent / "package_data" / "plotly.min.js", root / "plotly.min.js")
     return folder
 
@@ -28,6 +29,7 @@ def visible_season(fig, hidden):
     if not hidden:
         return fig
     view = go.Figure(fig)
+    view.layout.shapes = [shape for shape in view.layout.shapes if shape.name != "season_asof"]
     annual = {}
     for trace in view.data:
         if str(trace.legendgroup).isdigit():
@@ -54,10 +56,15 @@ def visible_season(fig, hidden):
     view.layout.annotations = [tag for tag in view.layout.annotations if not str(tag.name).isdigit()]
     if annual:
         values = pd.concat(annual.values(), ignore_index=True).dropna()
-        label_curve_ends(view, ends, values.min(), values.max())
+        if ends:
+            label_curve_ends(view, ends, values.min(), values.max())
+        else:
+            view.update_yaxes(range=None, autorange=True)
     else:
         view.update_yaxes(range=[0, 1], showticklabels=False)
         view.add_annotation(text="点击图例中的年份显示曲线", x=.5, y=.5, xref="paper", yref="paper", showarrow=False)
+    if view.layout.meta.get("season_title"):
+        update_season_reference(view, hidden="season_thirds" in hidden)
     return view
 
 
@@ -67,10 +74,11 @@ def show_chart(fig, key, config=None):
         return fig
     token = hashlib.sha256(fig.to_json().encode()).hexdigest()[:16]
     state = st.session_state.get(key) or {}
-    years = {t.legendgroup for t in fig.data if str(t.legendgroup).isdigit()}
-    hidden = set(state.get("hidden", ())) & years if state.get("chart") == token else set()
+    groups = {t.legendgroup for t in fig.data if str(t.legendgroup).isdigit() or t.legendgroup == "season_thirds"}
+    hidden = set(state.get("hidden", ())) & groups if state.get("chart") == token else set()
     view = visible_season(fig, hidden)
-    render = components.declare_component("trade_season_legend", path=_component_files().name)
+    template = Path(__file__).with_name("season_legend.html").read_text(encoding="utf-8")
+    render = components.declare_component("trade_season_legend", path=_component_files(template).name)
     render(figure=view.to_json(), chart=token, hidden=sorted(hidden), config=config or {},
            key=key, default=None)
     return view

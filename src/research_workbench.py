@@ -58,23 +58,31 @@ def _select_month(label, options, key, default, container=st):
     return chosen
 
 
-def _series_view(clean, title, unit, workbook, cutoff, formula, view):
+def render_series_view(clean, title, unit, workbook, cutoff, formula, view, scope="wb", history_default=120):
     source = Path(workbook).name
     if clean.empty:
         st.info("截至所选日期没有共同有效报价。")
         return
     if view == "历史走势":
-        count = st.selectbox("历史窗口", [60, 120, 250, 0], index=1, key="wb_duration",
+        windows = [60, 120, 250, 0]
+        count = st.selectbox("历史窗口", windows, index=windows.index(history_default), key=f"{scope}_duration",
                              format_func=lambda n: f"最近 {n} 个有价日" if n else "全部历史")
         window = clean.tail(count) if count else clean
-        show_research_chart(history_chart(window, title, unit, source, cutoff, formula), workbook, "history")
+        show_research_chart(history_chart(window, title, unit, source, cutoff, formula), workbook, f"{scope}_history")
     else:
         years = sorted(set(clean.index.year), reverse=True)
-        prior = st.session_state.get("wb_preferred_years", years[:5])
-        selected = st.multiselect("季节性对比年份", years, default=[y for y in prior if y in years],
-                                  key="wb_years_" + "_".join(map(str, years)))
-        st.session_state["wb_preferred_years"] = selected
-        show_research_chart(season_chart(clean, selected, title, unit, source, cutoff, formula), workbook, "season")
+        prior = st.session_state.get(f"{scope}_preferred_years", years[:5])
+        defaults = [y for y in prior if y in years] or (years[:5] if prior else [])
+        selected = st.multiselect("季节性对比年份", years, default=defaults,
+                                  key=f"{scope}_years_" + "_".join(map(str, years)))
+        st.session_state[f"{scope}_preferred_years"] = selected
+        reference = st.checkbox("显示往年同旬参考", value=True, key=f"{scope}_season_reference",
+            help="每月按上、中、下旬分组。先取各年当旬有效观察值的中位数，再对往年等权取中位数和25%–75%区间。每旬至少需要三个可见对照年。")
+        if selected:
+            show_research_chart(season_chart(clean, selected, title, unit, source, cutoff, formula, reference),
+                                workbook, f"{scope}_season")
+        else:
+            st.info("请选择至少一个年份以显示季节图。")
     with st.expander("历史报价明细"):
         st.dataframe(clean.rename(title).sort_index(ascending=False), use_container_width=True)
 
@@ -129,7 +137,7 @@ def render_workbench(page, workbook, sources, portfolios, strategies, downstream
         formula = f"{SOURCE_LABELS[source]} · {metric}"
         _quote_summary(clean, metric, unit, formula)
         view = st.radio("分析视图", ["历史走势", "季节性"], horizontal=True, key="wb_spot_view")
-        _series_view(clean, metric, unit, workbook, cutoff, formula, view)
+        render_series_view(clean, metric, unit, workbook, cutoff, formula, view)
         return
 
     if page == "品种行情":
@@ -195,7 +203,7 @@ def render_workbench(page, workbook, sources, portfolios, strategies, downstream
         views.append("跨品种对照")
     view = st.radio("分析视图", views, horizontal=True, key=f"wb_view_{page}", label_visibility="collapsed")
     if view in ("历史走势", "季节性"):
-        _series_view(clean, title, unit, workbook, cutoff, formula, view)
+        render_series_view(clean, title, unit, workbook, cutoff, formula, view)
         return
     if view == "跨品种对照":
         _market_comparison(sources, families, first, second, product, unit, workbook, cutoff)

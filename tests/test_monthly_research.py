@@ -84,3 +84,23 @@ def test_current_structure_is_drawn_last_even_with_reordered_choices():
     assert curves[-1].line.width > curves[0].line.width
     assert curves[0].line.color != curves[1].line.color
     assert sum(a.text.startswith("最新 · ") for a in chart.fig.layout.annotations) == 1
+
+
+def test_season_reference_uses_equal_year_weights_and_tracks_visible_years():
+    days = pd.to_datetime(["2022-12-01", "2022-12-02", "2022-12-03", "2023-12-02",
+                           "2024-12-03", "2025-12-04", "2026-12-04"])
+    values = pd.Series([0, 100, 200, 200, 300, 400, 0], index=days)
+    fig = season_chart(values, list(range(2022, 2027)), "利润", "元/吨", "test", days[-1], "利润").fig
+    curves = {t.name: t for t in fig.data if str(t.name).isdigit()}
+    assert curves["2026"].line.color == "#BD3042"
+    assert len({t.line.color for t in curves.values()}) == 5
+    assert all(curves["2026"].line.width > curves[str(y)].line.width for y in range(2022, 2026))
+    tag = lambda view: [a.text for a in view.layout.annotations if a.name == "season_thirds"]
+    assert "250.00" in tag(fig)[0] and "低于往年12月上旬中位数 250.00" in fig.layout.title.text
+    assert "200.00" in tag(visible_season(fig, {"2025"}))[0]
+    thin = visible_season(fig, {"2024", "2025"})
+    assert not tag(thin) and not any(t.legendgroup == "season_thirds" for t in thin.data)
+    history_only = visible_season(fig, {"2026"})
+    assert not tag(history_only) and not any(s.name == "season_asof" for s in history_only.layout.shapes)
+    assert sum(s.name == "season_asof" for s in thin.layout.shapes) == 1
+    assert not tag(visible_season(fig, {"season_thirds"}))

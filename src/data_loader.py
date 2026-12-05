@@ -83,9 +83,13 @@ def load_timeseries_from_excel(
     df = df.replace(list(MISSING_MARKERS), pd.NA)
 
     column_names = _make_unique_columns(_flatten_columns(df.columns, column_name_row))
+    column_units: dict[str, str] = {}
     column_notes: dict[str, str] = {}
     if isinstance(df.columns, pd.MultiIndex) and df.columns.nlevels >= 4:
         for name, header in zip(column_names, df.columns):
+            unit = str(header[2]).strip()
+            if unit and not unit.startswith("Unnamed:") and unit.upper() not in MISSING_MARKERS:
+                column_units[name] = unit
             note = str(header[3]).strip()
             if note and not note.startswith("Unnamed:") and note.upper() not in MISSING_MARKERS:
                 column_notes[name] = note
@@ -122,6 +126,7 @@ def load_timeseries_from_excel(
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
     df = df.dropna(axis=1, how="all")
+    df.attrs["column_units"] = {name: unit for name, unit in column_units.items() if name in df.columns}
     df.attrs["column_notes"] = {name: note for name, note in column_notes.items() if name in df.columns}
 
     logger.info("Loaded timeseries data with %s rows and %s columns", len(df), len(df.columns))

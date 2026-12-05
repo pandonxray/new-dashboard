@@ -34,7 +34,9 @@ try:
         decompose_change_between_dates,
         run_driver_scenarios,
     )
-    from .excel_refresh import refresh_excel_workbook
+    from .research_workbench import render_workbench, show_research_chart
+    from .monthly_research import strategy_month
+    from .research_charts import history_chart
     from .industry_engine import POWDER_REGION_METRICS
     from .metric_metadata import resolve_metric_metadata
     from .portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_strategies
@@ -53,7 +55,9 @@ except ImportError:
         decompose_change_between_dates,
         run_driver_scenarios,
     )
-    from src.excel_refresh import refresh_excel_workbook
+    from src.research_workbench import render_workbench, show_research_chart
+    from src.monthly_research import strategy_month
+    from src.research_charts import history_chart
     from src.industry_engine import POWDER_REGION_METRICS
     from src.metric_metadata import resolve_metric_metadata
     from src.portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_strategies
@@ -679,40 +683,9 @@ def _render_research_snapshot(series: pd.Series, title: str) -> None:
 
 
 def _render_workspace_shell(workbook_path: str) -> None:
-    workbook = Path(workbook_path)
-    workbook_name = workbook.name or workbook_path
-    workbook_folder = str(workbook.parent) if workbook.parent else workbook_path
-    st.markdown(
-        f"""
-        <div class="workspace-shell">
-            <div class="workspace-kicker">Trade Research Workspace</div>
-            <div class="workspace-title">丙烯产业链研究工作台</div>
-            <div class="workspace-note">
-                统一查看期货、外盘、现货产业链、下游利润和自定义组合。这个界面现在更偏交易台，
-                首先服务筛选、监控和判断，而不是展示一堆卡片。
-            </div>
-            <div class="workspace-strip">
-                <div class="workspace-stat">
-                    <div class="workspace-stat-label">当前工作簿</div>
-                    <div class="workspace-stat-value">{workbook_name}</div>
-                </div>
-                <div class="workspace-stat">
-                    <div class="workspace-stat-label">数据目录</div>
-                    <div class="workspace-stat-value">{workbook_folder}</div>
-                </div>
-                <div class="workspace-stat">
-                    <div class="workspace-stat-label">分析引擎</div>
-                    <div class="workspace-stat-value">Wind / Continue / Manual / Spot / Basis / Downstream</div>
-                </div>
-                <div class="workspace-stat">
-                    <div class="workspace-stat-label">工作方式</div>
-                    <div class="workspace-stat-value">单序列、预设组合、自定义组合</div>
-                </div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    st.title("丙烯产业链研究工作台")
+    st.caption(f"New Trade Dashboard　·　{Path(workbook_path).name}")
+
 
 
 def _series_groups(source_key: str, columns: list[str], downstream_meta: pd.DataFrame | None = None) -> dict[str, list[str]]:
@@ -1922,11 +1895,7 @@ def _strategy_category_label(category: str) -> str:
 
 
 def _extract_strategy_month(name: str) -> str | None:
-    matches = re.findall(r"(?<!\d)(0[1-9]|1[0-2])(?!\d)", str(name))
-    unique = sorted(set(matches))
-    if len(unique) == 1:
-        return unique[0]
-    return None
+    return strategy_month(name)
 
 
 def _build_preset_structure_frame(
@@ -2426,19 +2395,26 @@ def run_dashboard_app() -> None:
 
     _render_workspace_shell(workbook_path)
 
-    if st.sidebar.button("刷新Excel数据"):
-        ok = refresh_excel_workbook(workbook, APP_CONFIG["excel"].get("refresh_timeout_sec", 180))
+    if st.sidebar.button("重新读取工作簿"):
         load_all_data.clear()
-        if ok:
-            st.sidebar.success("Excel 已刷新并重新加载。")
-        else:
-            st.sidebar.warning("Excel 自动刷新失败或被跳过，请检查本机 Excel / pywin32 环境。")
 
     try:
         sources, portfolios, strategy_df, downstream_meta, basis_meta, basis_formula_df = load_all_data(workbook_path, workbook.stat().st_mtime_ns)
     except Exception as exc:
         st.error(f"数据加载失败：{exc}")
         logger.exception("Failed to load workbook data")
+        return
+
+    pages = ["品种行情", "固定头寸", "现货与基差", "组合与风险分析", "下游指标", "周报出图", "日报出图", "数据目录"]
+    page = st.radio("研究板块", pages, horizontal=True, key="research_page")
+    if page in pages[:3]:
+        render_workbench(page, workbook, sources, portfolios, strategy_df, downstream_meta, APP_CONFIG)
+        return
+    if page == "数据目录":
+        _render_data_preview(sources, portfolios, downstream_meta, basis_meta, basis_formula_df)
+        return
+    if page == "下游指标":
+        _render_downstream_board(sources["downstream"], downstream_meta)
         return
 
     merged_for_formula = (
@@ -2463,16 +2439,11 @@ def run_dashboard_app() -> None:
         .sort_index()
     )
 
-    def _refresh_for_report() -> bool:
-        ok = refresh_excel_workbook(workbook, APP_CONFIG["excel"].get("refresh_timeout_sec", 180))
+    def _reload_for_report() -> bool:
         load_all_data.clear()
-        return ok
+        return True
 
-    market_tab, downstream_tab, weekly_report_tab, daily_report_tab, data_tab = st.tabs(
-        ["市场序列", "下游指标", "周报出图", "日报出图", "数据预览"]
-    )
-
-    with market_tab:
+    if page == "组合与风险分析":
         mode = st.sidebar.radio("市场序列模式", ["单序列", "自定义组合", "预设组合"], key="market_mode")
         preset_name = ""
         if mode == "预设组合" and not portfolios.empty:
@@ -2518,37 +2489,18 @@ def run_dashboard_app() -> None:
                 strategy_df,
             )
 
-    with downstream_tab:
-        _render_downstream_board(sources["downstream"], downstream_meta)
+            if st.checkbox("将当前分析序列用于周报", key="research_pin_advanced"):
+                unit = resolve_metric_metadata(source_key, title)["unit"]
+                if mode == "自定义组合":
+                    unit = st.text_input("组合输出单位", value="自定义单位", key="advanced_export_unit")
+                show_research_chart(history_chart(series, title, unit, workbook.name, series.index.max(), formula),
+                                    workbook, "advanced")
+        return
 
-    with weekly_report_tab:
-        render_report_page(
-            "weekly",
-            workbook_path,
-            sources,
-            portfolios,
-            basis_formula_df,
-            merged_for_formula,
-            strategy_df,
-            REPORT_CONFIG,
-            _refresh_for_report,
-        )
-
-    with daily_report_tab:
-        render_report_page(
-            "daily",
-            workbook_path,
-            sources,
-            portfolios,
-            basis_formula_df,
-            merged_for_formula,
-            strategy_df,
-            REPORT_CONFIG,
-            _refresh_for_report,
-        )
-
-    with data_tab:
-        _render_data_preview(sources, portfolios, downstream_meta, basis_meta, basis_formula_df)
+    render_report_page(
+        "weekly" if page == "周报出图" else "daily", workbook_path, sources, portfolios, basis_formula_df,
+        merged_for_formula, strategy_df, REPORT_CONFIG, _reload_for_report,
+    )
 
 
 def main() -> None:

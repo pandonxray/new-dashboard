@@ -12,7 +12,8 @@ import pandas as pd
 
 from .dashboard_data import DashboardDataBundle, SOURCE_LABELS, load_dashboard_data, series_groups
 from .metric_metadata import resolve_metric_metadata
-from .portfolio_engine import build_portfolios, polymer_mopj_strategies
+from .portfolio_engine import POLYMER_MOPJ_CATEGORY, polymer_mopj_strategies
+from .monthly_research import L_MINUS_PP, curve_snapshots, market_families, market_months, month_spread, position_months
 from .risk_engine import summarize_risk_metrics
 from .seasonal_engine import seasonal_stats
 from .utils import load_yaml
@@ -110,6 +111,8 @@ class DashboardAnalysisService:
                     label=str(extra.get("label") or metric_name),
                     formula=str(extra.get("formula") or metric_name),
                 )
+                if source in bundle.sources:
+                    metadata["unit"] = bundle.sources[source].attrs.get("column_units", {}).get(metric_name, metadata["unit"])
                 clean = pd.to_numeric(frame[metric], errors="coerce").dropna()
                 rows.append(
                     {
@@ -402,11 +405,9 @@ class DashboardAnalysisService:
         bundle = self._ensure_loaded()
         fx = self.app_config["excel"].get("fx_column", "USDCHY")
         strategies = polymer_mopj_strategies(l_percent, fx)
-        if l_percent == 50:
-            curve = bundle.portfolios.loc[:, strategies["StrategyName"]]
-        else:
-            legs = bundle.sources["wind"].join(bundle.sources["manual"], how="outer")
-            curve = build_portfolios(legs, strategies)
+        curve, _, _ = position_months(bundle.sources, bundle.portfolios, bundle.strategy_df,
+                                      POLYMER_MOPJ_CATEGORY, l_percent, fx)
+        curve = curve.rename(columns={row.StrategyName[-2:]: row.StrategyName for row in strategies.itertuples()})
         end = self._parse_date(as_of_date, "as_of_date")
         if end is not None:
             curve = curve.loc[curve.index <= end]
@@ -424,6 +425,46 @@ class DashboardAnalysisService:
                 for row in strategies.itertuples()
             ],
         })
+
+    def monthly_research(self, family=None, group="market", first_month="01", second_month=None,
+                         l_percent=50, as_of_date=None, limit=120):
+        bundle = self._ensure_loaded()
+        families = market_families(bundle.sources)
+        positions = list(dict.fromkeys([L_MINUS_PP, *bundle.strategy_df["Category"].dropna()]))
+        if group not in ("market", "position"):
+            raise ValueError("group must be market or position")
+        choices = [name for _, name in families] if group == "market" else positions
+        if family is None:
+            return {"group": group, "families": choices}
+        if family not in choices or not 1 <= limit <= 5000:
+            raise ValueError("Unknown family or limit outside 1–5000")
+        if group == "market":
+            source = next(key for key, name in families if name == family)
+            frame = market_months(bundle.sources, source, family)
+            unit = resolve_metric_metadata(source, family + frame.columns[0])["unit"]
+            formulas = {m: family + m for m in frame}
+        else:
+            frame, unit, formulas = position_months(bundle.sources, bundle.portfolios, bundle.strategy_df,
+                family, l_percent, self.app_config["excel"].get("fx_column", "USDCHY"))
+        if first_month not in frame:
+            raise ValueError(f"Available months: {list(frame.columns)}")
+        series = frame[first_month] if second_month is None else month_spread(frame, first_month, second_month)
+        cutoff = self._parse_date(as_of_date, "as_of_date")
+        if cutoff is None:
+            cutoff = pd.Timestamp.today().normalize()
+        series = series.loc[:cutoff].dropna()
+        samples = curve_snapshots(frame, cutoff)
+        curves = []
+        for label, (day, row) in samples.items():
+            curves.append({"period": label, "date": day, "values": row.to_dict(),
+                           "change_to_latest": (samples["最新"][1] - row).to_dict()})
+        formula = formulas[first_month] if second_month is None else f"({formulas[first_month]}) − ({formulas[second_month]})"
+        return _json_safe({"family": family, "formula": formula, "unit": unit, "frequency": "工作日",
+                           "workbook_path": str(self.workbook_path), "as_of_date": cutoff,
+                           "workbook_modified_at": datetime.fromtimestamp(self._workbook_mtime_ns / 1e9, tz=timezone.utc),
+                           "last_observation": series.index.max() if not series.empty else None,
+                           "history": [{"date": d, "value": v} for d, v in series.tail(limit).items()],
+                           "months": list(frame), "curves": curves})
 
     def get_pp_powder_prices(
         self,

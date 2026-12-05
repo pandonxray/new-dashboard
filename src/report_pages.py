@@ -836,14 +836,31 @@ def _render_weekly_section(
             st.markdown("<div style='height: 1rem;'></div>", unsafe_allow_html=True)
 
 
+def _render_research_selection(workbook_path, output_dir, aspect):
+    from .research_workbench import weekly_pins
+
+    pins = weekly_pins(workbook_path)
+    st.subheader("本周选图")
+    st.caption("保留加入时的图面、配方和观察日期。选图保存在本次会话，可单张下载或整组导出。")
+    for key, artifact in list(pins.items()):
+        if st.button(f"移除 · {artifact.title}", key=f"drop_{key}"):
+            del pins[key]
+            st.rerun()
+    if pins:
+        _render_weekly_section({"id": "research_pins", "title": "研究图"}, list(pins.values()), output_dir, aspect)
+    else:
+        st.info("在品种行情、现货或固定头寸的图下选择「加入本周选图」。")
+    return list(pins.values())
+
+
 def _render_controls(page_type: str, workbook_path: str, on_refresh) -> tuple[str, str, str, bool]:
     st.markdown(f"### {'周报出图' if page_type == 'weekly' else '日报出图'}")
     col1, col2, col3, col4, col5 = st.columns([1, 1, 1.2, 2, 1])
     with col1:
-        if st.button("刷新 Excel 数据", key=f"{page_type}_refresh_excel"):
+        if st.button("重新读取工作簿", key=f"{page_type}_refresh_excel"):
             ok = on_refresh()
             st.session_state[f"{page_type}_last_refresh"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            st.success("Excel 已刷新" if ok else "Excel 刷新未完成")
+            st.success("已重新读取" if ok else "读取未完成")
             st.rerun()
     with col2:
         aspect = st.selectbox("图表比例", list(ASPECT_SIZES), key=f"{page_type}_aspect")
@@ -877,6 +894,15 @@ def render_report_page(
     frames = _report_frames(sources, portfolios, basis_formula_df, merged_for_formula, strategy_df)
     output_dir, aspect, structure_anchor, export_all = _render_controls(page_type, workbook_path, on_refresh)
 
+    pinned = []
+    if page_type == "weekly":
+        scope = st.radio("周报内容", ["原有模板", "本周选图", "模板与选图"], horizontal=True, key="weekly_scope")
+        if scope != "原有模板":
+            pinned = _render_research_selection(workbook_path, output_dir, aspect)
+        if scope == "本周选图":
+            if export_all and pinned:
+                _show_export_result(export_report_charts("weekly", output_dir, chart_results=pinned))
+            return
     metrics = _metric_series_map(report_config, frames)
     ref_date = _reference_date(metrics)
     state_matrix = build_state_matrix(metrics, reference_date=ref_date)
@@ -903,7 +929,7 @@ def render_report_page(
         st.markdown("#### 客观提示")
         st.dataframe(_objective_notes(raw), use_container_width=True, hide_index=True)
 
-    chart_results: list[ChartArtifact] = []
+    chart_results: list[ChartArtifact] = list(pinned)
     if page_type == "daily":
         for window in (1, 5, 20):
             chart_results.append(build_move_leaderboard_chart(metrics, window, chart_id=f"move_leaderboard_{window}d", aspect=aspect))

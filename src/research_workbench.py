@@ -10,6 +10,7 @@ from .monthly_research import (
     market_months, month_spread, position_months,
 )
 from .portfolio_engine import POLYMER_MOPJ_CATEGORY, polymer_mopj_label
+from .season_legend import freeze_season, show_chart
 from .research_charts import history_chart, research_chart, season_chart, structure_chart
 
 FIXED_LABELS = {"Domestic_PDH": "内盘 PDH", "FEI_PDH": "外盘 PDH（FEI）"}
@@ -35,14 +36,15 @@ def show_research_chart(artifact, workbook, key):
     if artifact is None:
         st.info("当前选择没有可绘制的有效报价。")
         return
-    st.plotly_chart(artifact.fig, use_container_width=True, theme=None, key=f"wb_plot_{key}", config={
+    view = show_chart(artifact.fig, key=f"wb_plot_{key}", config={
         "displaylogo": False, "modeBarButtonsToRemove": ["select2d", "lasso2d"],
         "toImageButtonOptions": {"filename": artifact.title, "format": "png", "width": 1280,
                                  "height": int(artifact.fig.layout.height), "scale": 2},
     })
+    artifact = freeze_season(artifact, view)
     pins = weekly_pins(workbook)
     added = artifact.chart_id in pins
-    if st.button("已加入本周选图" if added else "加入本周选图", key=f"wb_pin_{key}", disabled=added):
+    if st.button("已加入本周选图" if added else "加入本周选图", key=f"wb_pin_{key}", disabled=added or not artifact.fig.data):
         pins[artifact.chart_id] = artifact
         st.rerun()
 

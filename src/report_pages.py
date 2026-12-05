@@ -8,6 +8,7 @@ import sys
 import time
 import tempfile
 import textwrap
+from dataclasses import replace
 from datetime import datetime
 from html import escape
 from pathlib import Path
@@ -37,6 +38,7 @@ from .data_freshness import (
     latest_reference_date,
 )
 from .metric_metadata import resolve_metric_metadata
+from .season_legend import freeze_season, show_chart
 from .static_export import configure_static_export_browser
 
 
@@ -700,7 +702,7 @@ def _render_chart_card(
     aspect: str,
     label: str | None = None,
     render_key: str | None = None,
-) -> None:
+) -> ChartArtifact:
     width, height = ASPECT_SIZES.get(aspect, ASPECT_SIZES["PPT 16:9"])
     element_key = render_key or f"{page_type}_{artifact.chart_id}"
     metadata = artifact.meta or {}
@@ -710,10 +712,8 @@ def _render_chart_card(
         st.warning(str(metadata["freshness_message"]))
     if metadata.get("quality_warning"):
         st.warning(str(metadata["quality_warning"]))
-    st.plotly_chart(
+    view = show_chart(
         artifact.fig,
-        use_container_width=True,
-        theme=None,
         key=f"report_chart_{element_key}",
         config={
             "displaylogo": False,
@@ -726,6 +726,7 @@ def _render_chart_card(
             },
         },
     )
+    artifact = replace(artifact, fig=freeze_season(artifact, view).fig)
     _meta_strip(artifact)
     diagnostics = [item for item in metadata.get("freshness_diagnostics", []) if item.get("status") in {"stale", "missing"}]
     if diagnostics:
@@ -774,6 +775,7 @@ def _render_chart_card(
         if st.button("导出 PNG", key=f"export_{element_key}", disabled=artifact.status != "ready" or not artifact.fig.data):
             result = export_report_charts(page_type, output_dir, [artifact.chart_id], [artifact])
             _show_export_result(result)
+    return artifact
 
 
 def _show_export_result(result: dict[str, Any]) -> None:
@@ -819,22 +821,27 @@ def _render_weekly_section(
     artifacts: list[ChartArtifact],
     output_dir: str,
     aspect: str,
-) -> None:
+) -> list[ChartArtifact]:
     title = section.get("title", section.get("id", ""))
     st.markdown(f"#### {title}")
-    if artifacts:
-        if st.button("复制本板块", key=f"copy_section_{section.get('id', title)}", disabled=not any(artifact.status == "ready" and artifact.fig.data for artifact in artifacts)):
-            ok, message = _copy_section_to_clipboard(artifacts, section, aspect)
-            if ok:
-                st.success(message + "，可直接 Ctrl+V 粘贴。")
-            else:
-                st.error(message)
+    actions = st.container()
+    displayed = []
     section_key = str(section.get("id", title))
     for idx, artifact in enumerate(artifacts):
         render_key = f"weekly_{section_key}_{idx}_{artifact.chart_id}"
-        _render_chart_card("weekly", artifact, output_dir, aspect, render_key=render_key)
+        displayed.append(_render_chart_card("weekly", artifact, output_dir, aspect, render_key=render_key))
         if idx < len(artifacts) - 1:
             st.markdown("<div style='height: 1rem;'></div>", unsafe_allow_html=True)
+    if displayed:
+        with actions:
+            ready = any(a.status == "ready" and a.fig.data for a in displayed)
+            if st.button("复制本板块", key=f"copy_section_{section_key}", disabled=not ready):
+                ok, message = _copy_section_to_clipboard(displayed, section, aspect)
+                if ok:
+                    st.success(message + "，可直接 Ctrl+V 粘贴。")
+                else:
+                    st.error(message)
+    return displayed
 
 
 def _render_research_selection(workbook_path, output_dir, aspect):
@@ -848,10 +855,9 @@ def _render_research_selection(workbook_path, output_dir, aspect):
             del pins[key]
             st.rerun()
     if pins:
-        _render_weekly_section({"id": "research_pins", "title": "研究图"}, list(pins.values()), output_dir, aspect)
-    else:
-        st.info("在品种行情、现货或固定头寸的图下选择「加入本周选图」。")
-    return list(pins.values())
+        return _render_weekly_section({"id": "research_pins", "title": "研究图"}, list(pins.values()), output_dir, aspect)
+    st.info("在品种行情、现货或固定头寸的图下选择「加入本周选图」。")
+    return []
 
 
 def _render_controls(page_type: str, workbook_path: str, on_refresh) -> tuple[str, str, str, bool]:
@@ -948,8 +954,7 @@ def render_report_page(
                 aspect,
                 structure_anchor,
             )
-            chart_results.extend(section_artifacts)
-            _render_weekly_section(section, section_artifacts, output_dir, aspect)
+            chart_results.extend(_render_weekly_section(section, section_artifacts, output_dir, aspect))
             continue
 
         st.markdown(f"#### {section.get('title', section.get('id', ''))}")
@@ -962,9 +967,8 @@ def render_report_page(
                 st.info(f"{chart_id}: 数据缺失/未找到配置")
                 continue
             artifact = _chart_from_spec(chart_id, spec, frames, snapshot_offsets, aspect, structure_anchor)
-            chart_results.append(artifact)
             render_key = f"{page_type}_{section_key}_{chart_idx}_{chart_id}"
-            _render_chart_card(page_type, artifact, output_dir, aspect, render_key=render_key)
+            chart_results.append(_render_chart_card(page_type, artifact, output_dir, aspect, render_key=render_key))
 
     tables = {
         "state_matrix": state_matrix,

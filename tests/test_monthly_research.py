@@ -4,6 +4,7 @@ import pytest
 from src.monthly_research import adjacent_spreads, curve_snapshots, month_spread
 from src.research_charts import season_chart, structure_chart
 from src.portfolio_engine import polymer_mopj_label
+from src.season_legend import freeze_season, visible_season
 
 
 def test_dates_gaps_and_calendar_month_clamp():
@@ -35,9 +36,11 @@ def test_actual_season_endpoint_and_leap_day():
     series = pd.Series([1, 3, 6, 9], index=days)
     chart = season_chart(series, [2020, 2024], "测试", "元/吨", "Test.xlsx", days[-1], "测试配方")
     assert chart.meta["latest_date"] == "2024-02-29"
-    assert list(chart.fig.data[0].customdata) == ["2024-02-29"]
-    assert pd.Timestamp(chart.fig.data[0].x[0]).strftime("%m-%d") == "02-29"
-    assert [line.name for line in chart.fig.data if line.showlegend is not False] == ["2024", "2020"]
+    curves = [line for line in chart.fig.data if line.showlegend is not False]
+    assert [line.name for line in curves] == ["2020", "2024"]
+    assert curves[-1].legendrank < curves[0].legendrank and curves[-1].line.width > curves[0].line.width
+    assert list(curves[-1].customdata) == ["2024-02-29"]
+    assert pd.Timestamp(curves[-1].x[0]).strftime("%m-%d") == "02-29"
 
 
 def test_equal_year_end_values_get_distinct_dated_labels():
@@ -50,3 +53,34 @@ def test_equal_year_end_values_get_distinct_dated_labels():
     assert len(tags) == 2 and tags[0].x == tags[1].x and tags[0].ay != tags[1].ay
     assert all(a.y == 9 and "9.00" in a.text for a in tags)
     assert any("2024-12-29" in a.text for a in tags)
+
+
+def test_year_toggle_refits_range_and_removes_its_marker_and_tag():
+    days = pd.to_datetime(["2024-03-01", "2024-03-02", "2025-03-01", "2025-03-02"])
+    artifact = season_chart(pd.Series([1000, 1100, 1, 2], index=days), [2024, 2025],
+                            "PP", "元/吨", "test", days[-1], "PP")
+    fig = artifact.fig
+    selected = visible_season(fig, {"2024"})
+    assert selected.layout.yaxis.range[1] < 10
+    assert [a.name for a in selected.layout.annotations if a.showarrow] == ["2025"]
+    assert all(t.visible == "legendonly" for t in selected.data if t.legendgroup == "2024")
+    assert fig.layout.yaxis.range[1] > 1100
+    pinned = freeze_season(artifact, selected)
+    assert {t.legendgroup for t in pinned.fig.data} == {"2025"}
+    assert pinned.chart_id != artifact.chart_id and pinned.fig.layout.yaxis.range == selected.layout.yaxis.range
+    empty = visible_season(fig, {"2024", "2025"})
+    assert not any(a.showarrow for a in empty.layout.annotations)
+    assert not freeze_season(artifact, empty).fig.data
+
+
+def test_current_structure_is_drawn_last_even_with_reordered_choices():
+    idx = ["01", "02"]
+    current = pd.Timestamp("2026-11-30")
+    snapshots = {k: (current - pd.Timedelta(days=n), pd.Series([2, 3], index=idx))
+                 for k, n in [("最新", 0), ("1 周前", 7), ("1 个月前", 31)]}
+    chart = structure_chart(snapshots, ["1 周前", "最新", "1 个月前"], False, "PP", "元/吨", "test", current)
+    curves = [t for t in chart.fig.data if t.showlegend is not False]
+    assert [t.name for t in curves] == ["1 个月前", "1 周前", "最新"]
+    assert curves[-1].line.width > curves[0].line.width
+    assert curves[0].line.color != curves[1].line.color
+    assert sum(a.text.startswith("最新 · ") for a in chart.fig.layout.annotations) == 1

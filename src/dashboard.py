@@ -40,7 +40,8 @@ try:
     from .industry_engine import POWDER_REGION_METRICS
     from .metric_metadata import resolve_metric_metadata
     from .portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_label, polymer_mopj_strategies
-    from .chart_factory import CurveEnd, build_seasonal_chart, build_spread_structure_chart, label_curve_ends
+    from .season_legend import show_chart
+    from .chart_factory import CURRENT_INK, comparison_line, CurveEnd, build_seasonal_chart, build_spread_structure_chart, label_curve_ends
     from .report_pages import render_report_page
     from .risk_engine import build_risk_report, percentile_of_value, var_es_over_window, zscore_of_value
     from .seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
@@ -61,7 +62,8 @@ except ImportError:
     from src.industry_engine import POWDER_REGION_METRICS
     from src.metric_metadata import resolve_metric_metadata
     from src.portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_label, polymer_mopj_strategies
-    from src.chart_factory import CurveEnd, build_seasonal_chart, build_spread_structure_chart, label_curve_ends
+    from src.season_legend import show_chart
+    from src.chart_factory import CURRENT_INK, comparison_line, CurveEnd, build_seasonal_chart, build_spread_structure_chart, label_curve_ends
     from src.report_pages import render_report_page
     from src.risk_engine import build_risk_report, percentile_of_value, var_es_over_window, zscore_of_value
     from src.seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
@@ -283,14 +285,13 @@ def _format_metric(value: float | str, style: str = "number") -> str:
 
 def _render_section_intro(chip: str, title: str, note: str = "") -> None:
     note_html = f"<div class='section-note'>{note}</div>" if note else ""
-    st.markdown(
+    st.html(
         f"""
         <div class="section-chip">{chip}</div>
         <div class="section-title">{title}</div>
         {note_html}
         <div class="section-divider"></div>
         """,
-        unsafe_allow_html=True,
     )
 
 
@@ -848,13 +849,13 @@ def _render_market_header(title: str, source_key: str, workbook_path: str, formu
     color = SOURCE_COLORS[source_key]
     summary = _series_summary(series)
     workbook = Path(workbook_path)
-    st.markdown(
+    st.html(
         f"""
         <div class="hero-card" style="border-top: 3px solid {color};">
             <div class="hero-grid">
                 <div>
                     <div class="hero-kicker">{SOURCE_LABELS[source_key]}</div>
-                    <div class="hero-title">{title}</div>
+                    <div class="hero-title">{escape(title)}</div>
 
                 </div>
                 <div class="hero-meta">
@@ -872,13 +873,12 @@ def _render_market_header(title: str, source_key: str, workbook_path: str, formu
                     </div>
                     <div class="hero-meta-block">
                         <div class="hero-meta-label">工作簿</div>
-                        <div class="hero-meta-value">{workbook.name or workbook_path}</div>
+                        <div class="hero-meta-value">{escape(workbook.name or workbook_path)}</div>
                     </div>
                 </div>
             </div>
         </div>
         """,
-        unsafe_allow_html=True,
     )
     _render_formula_box(formula, note)
 
@@ -1303,102 +1303,40 @@ def _render_lunar_seasonality_section(series: pd.Series, title: str, years: int)
         latest_lunar_year = int(clean.index[-1].year)
         latest_axis_label = ""
 
-    colors = ["#3f68b1", "#20a67a", "#e28a2e", "#7e5cc8", "#2689a7", "#b96548", "#6b8f35"]
-    current_color = "#d63f35"
-    mean_color = "#243447"
     x_values = matrix.index.astype(str).tolist()
     fig = go.Figure()
 
-    q10 = matrix.quantile(0.10, axis=1)
-    q90 = matrix.quantile(0.90, axis=1)
-    q25 = matrix.quantile(0.25, axis=1)
-    q75 = matrix.quantile(0.75, axis=1)
-    fig.add_trace(go.Scatter(x=x_values, y=q10, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
-    fig.add_trace(
-        go.Scatter(
-            x=x_values,
-            y=q90,
-            mode="lines",
-            fill="tonexty",
-            fillcolor="rgba(110, 124, 137, 0.075)",
-            line=dict(width=0),
-            name="10%-90%",
-            hoverinfo="skip",
-        )
-    )
-    fig.add_trace(go.Scatter(x=x_values, y=q25, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
-    fig.add_trace(
-        go.Scatter(
-            x=x_values,
-            y=q75,
-            mode="lines",
-            fill="tonexty",
-            fillcolor="rgba(214, 63, 53, 0.055)",
-            line=dict(width=0),
-            name="25%-75%",
-            hoverinfo="skip",
-        )
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=x_values,
-            y=matrix.mean(axis=1),
-            mode="lines",
-            name="历史均值",
-            line=dict(color=mean_color, width=2.5, dash="dash"),
-            connectgaps=False,
-        )
-    )
-
-    history_index = 0
-    for year in matrix.columns:
-        is_current = str(year) == str(latest_lunar_year)
-        fig.add_trace(
-            go.Scatter(
-                x=x_values,
-                y=matrix[year],
-                mode="lines",
-                name=str(year),
-                line=dict(color=current_color if is_current else colors[history_index % len(colors)], width=4.6 if is_current else 2.6),
-                opacity=1 if is_current else 0.86,
-                connectgaps=False,
-            )
-        )
-        if not is_current:
-            history_index += 1
+    # Preserve the lunar view's historical convention of summarizing all displayed years.
+    history = matrix
+    if not history.empty:
+        for group, lo, hi, color in [("decile", .1, .9, "rgba(112,140,156,.08)"), ("iqr", .25, .75, "rgba(108,147,171,.09)")]:
+            fig.add_trace(go.Scatter(x=x_values, y=history.quantile(lo, axis=1), mode="lines", line=dict(width=0),
+                                     legendgroup=group, meta={"quantile": lo}, showlegend=False, hoverinfo="skip"))
+            fig.add_trace(go.Scatter(x=x_values, y=history.quantile(hi, axis=1), mode="lines", line=dict(width=0),
+                                     legendgroup=group, meta={"quantile": hi}, name=f"{lo:.0%}-{hi:.0%}",
+                                     fill="tonexty", fillcolor=color, hoverinfo="skip"))
+    if not history.empty:
+        fig.add_trace(go.Scatter(x=x_values, y=history.mean(axis=1), mode="lines", legendgroup="mean",
+                                 name="历史均值", line=dict(color="#768895", width=1.4, dash="dash")))
+    for year in sorted(matrix.columns):
+        lag = latest_lunar_year - int(year)
+        fig.add_trace(go.Scatter(
+            x=x_values, y=matrix[year], mode="lines", name=str(year), legendgroup=str(year), legendrank=lag,
+            line=comparison_line(lag, lag == 0, seasonal=True), connectgaps=False,
+        ))
 
     row = matrix.loc[latest_axis_label].dropna() if latest_axis_label in matrix.index else pd.Series(dtype=float)
     seasonal_deviation = float(latest_value - row.mean()) if not row.empty else np.nan
     seasonal_percentile = float((row <= latest_value).mean() * 100) if not row.empty else np.nan
     d5 = float(clean.iloc[-1] - clean.iloc[-6]) if len(clean) > 5 else np.nan
 
+    ends = []
     if latest_axis_label in matrix.index:
-        fig.add_trace(
-            go.Scatter(
-                x=[latest_axis_label],
-                y=[latest_value],
-                mode="markers",
-                name="最新点",
-                marker=dict(color=current_color, size=13, line=dict(color="white", width=2)),
-                showlegend=False,
-            )
-        )
-        fig.add_annotation(
-            x=latest_axis_label,
-            y=latest_value,
-            text=f"{latest_lunar_year} 最新 {_format_metric(latest_value)}",
-            showarrow=True,
-            arrowhead=2,
-            arrowsize=0.8,
-            arrowwidth=1,
-            arrowcolor="#9a8a7c",
-            ax=42,
-            ay=-28,
-            bgcolor="rgba(255,255,255,0.86)",
-            bordercolor="rgba(160,145,130,0.35)",
-            borderwidth=1,
-            font=dict(size=12, color="#243447"),
-        )
+        fig.add_trace(go.Scatter(x=[latest_axis_label], y=[latest_value], mode="markers", name="最新点",
+                                 legendgroup=str(latest_lunar_year), showlegend=False,
+                                 marker=dict(color=CURRENT_INK, size=12, line=dict(color="white", width=2))))
+        ends.append(CurveEnd(x_values.index(latest_axis_label), latest_date, latest_value,
+                             CURRENT_INK, True, str(latest_lunar_year)))
 
     chart_title = f"{title} 农历季节性" if title else "农历季节性曲线"
     subtitle = (
@@ -1450,8 +1388,11 @@ def _render_lunar_seasonality_section(series: pd.Series, title: str, years: int)
         ticks="outside",
         tickfont=dict(size=12),
     )
-    st.plotly_chart(fig, use_container_width=True, key=f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}")
-    st.caption(f"图表说明：{title or '当前序列'} 按农历月日对齐；彩色线为历史年份，红色加粗线为最新农历年份，浅色带为历史分位区间。")
+    fig.update_layout(meta=dict(season_current=latest_lunar_year, season_reference="all"), margin_b=90,
+                      legend=dict(y=-.1, yanchor="top", x=0, xanchor="left"))
+    fig.update_xaxes(type="category", categoryorder="array", categoryarray=x_values)
+    label_curve_ends(fig, ends, matrix.min().min(), matrix.max().max())
+    show_chart(fig, key=f"lunar_chart_{title}")
 
     cols = st.columns(2)
     cols[0].metric("季节性分位", _format_metric(seasonal_percentile, style="percentile"))
@@ -1476,8 +1417,7 @@ def _render_report_style_seasonal_chart(series: pd.Series, title: str, years: in
         return
     if unit:
         artifact.fig.update_yaxes(title_text=unit)
-    st.plotly_chart(artifact.fig, use_container_width=True, key=f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}")
-    st.caption(f"图表说明：{title or '当前序列'} 按自然日历对齐；彩色线为历史年份，红色加粗线为最新年份，浅色带为历史分位区间。")
+    show_chart(artifact.fig, key=f"calendar_chart_{title}")
     metrics = seasonal_stats(seasonal_source, years)
     cols = st.columns(2)
     cols[0].metric("季节性分位", _format_metric(metrics["seasonal_percentile"], style="percentile"))
@@ -1822,14 +1762,17 @@ def _render_propylene_basis_structure_section(
         st.info("丙烯固定月份基差数据不足，暂时无法生成 M 到 M+2 结构图。")
         return
 
-    structure_frame = merged_for_formula[available_columns].copy()
+    structure_frame = merged_for_formula[available_columns].dropna(how="all")
+    if structure_frame.empty:
+        st.info("所选基差的月份合约在当前区间没有有效报价。")
+        return
     anchor_choice = st.radio(
         "结构月份锚点",
         ["数据最新日期", "当前自然月"],
         horizontal=True,
         key=f"basis_structure_anchor_{benchmark_label}",
     )
-    latest_structure_date = structure_frame.dropna(how="all").index.max()
+    latest_structure_date = structure_frame.index.max()
     anchor_date = pd.Timestamp.today() if anchor_choice == "当前自然月" else pd.Timestamp(latest_structure_date)
     anchor_month = f"{anchor_date.month:02d}"
     _render_section_intro(
@@ -1849,14 +1792,11 @@ def _render_propylene_basis_structure_section(
         tenor_mode="calendar_month" if anchor_choice == "当前自然月" else "data_latest_month",
         tenor_count=3,
     )
-    artifact.fig.update_yaxes(title_text="基差")
+    artifact.fig.update_yaxes(title_text="基差（元/吨）")
     st.plotly_chart(artifact.fig, use_container_width=True, key=f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}")
     _render_structure_metric_cards(artifact)
 
-    latest_frame = structure_frame.dropna(how="all")
-    if latest_frame.empty:
-        return
-    latest_date = pd.Timestamp(latest_frame.index.max())
+    latest_date = pd.Timestamp(latest_structure_date)
     latest_row = structure_frame.loc[latest_date]
     tenor_order = [str(item) for item in artifact.meta.get("tenor_order", [])]
     rows = []
@@ -1991,8 +1931,6 @@ def _render_market_view(
     with overview_tab:
         if is_polymer:
             _render_preset_structure_section(portfolios, strategy_df, driver_strategy_row)
-        _render_section_intro("Overview", "主图与结构快照", "先看路径和分布，再看自定义组合的可用区间与对齐结果。")
-        _render_research_snapshot(series, title)
         top_left, top_right = st.columns([1.9, 1.1])
         with top_left:
             _render_time_series_chart(
@@ -2008,8 +1946,9 @@ def _render_market_view(
                 SOURCE_COLORS.get(source_key, "#6f8fa8"),
                 unit=metadata["unit"],
             )
-        _render_dual_axis_comparison(series, title, merged_for_formula, SOURCE_COLORS.get(source_key, "#6f8fa8"))
         _render_propylene_basis_structure_section(source_key, title, merged_for_formula)
+        _render_research_snapshot(series, title)
+        _render_dual_axis_comparison(series, title, merged_for_formula, SOURCE_COLORS.get(source_key, "#6f8fa8"))
         if not is_polymer:
             _render_preset_structure_section(portfolios, strategy_df, driver_strategy_row)
 

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><script src="plotly.min.js"></script>
+<style>
+html,body{margin:0;background:white;font-family:"Microsoft YaHei",sans-serif}#plot{width:100%}
+#plot:fullscreen{background:white;height:100vh!important}
+</style></head><body><div id="plot" aria-label="季节性图，点击年份显示或隐藏"></div>
+<script>
+const plot = document.getElementById("plot");
+let chart, hidden, wired = false;
+const send = (type, fields = {}) => parent.postMessage({isStreamlitMessage:true, type:"streamlit:"+type, ...fields}, "*");
+async function draw(args) {
+  const fig = JSON.parse(args.figure);
+  chart = args.chart;
+  hidden = new Set(args.hidden);
+  delete fig.layout.width;
+  fig.layout.autosize = true;
+  fig.layout.legend = {...fig.layout.legend, itemclick:"toggle", itemdoubleclick:false};
+  plot.style.height = fig.layout.height + "px";
+  send("setFrameHeight", {height:fig.layout.height});
+  const full = {name:"全屏", icon:Plotly.Icons.autoscale,
+    click:() => document.fullscreenElement ? document.exitFullscreen() : plot.requestFullscreen()};
+  await Plotly.react(plot, fig.data, fig.layout, {...args.config, responsive:true, displaylogo:false, modeBarButtonsToAdd:[full]});
+  if (!wired) {
+    wired = true;
+    plot.on("plotly_legendclick", event => {
+      const year = plot.data[event.curveNumber].legendgroup;
+      if (!/^\d{4}$/.test(year)) return true;
+      if (hidden.has(year)) hidden.delete(year); else hidden.add(year);
+      send("setComponentValue", {dataType:"json", value:{chart, hidden:[...hidden]}});
+      return false;
+    });
+    new ResizeObserver(() => Plotly.Plots.resize(plot)).observe(document.documentElement);
+  }
+}
+let pending = Promise.resolve();
+window.addEventListener("message", event => {
+  if (event.source === parent && event.data.type === "streamlit:render")
+    pending = pending.then(() => draw(event.data.args)).catch(error => {plot.textContent = "季节图加载失败 · " + error.message;});
+});
+send("componentReady", {apiVersion:1});
+</script></body></html>

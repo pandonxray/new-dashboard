@@ -14,32 +14,24 @@ from .seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
 from .static_export import configure_static_export_browser
 
 
-SNAPSHOT_COLORS = {
-    "最新": "#cf2e30",
-    "3个有价日前": "#e6863b",
-    "三天前": "#e6863b",
-    "一周前": "#d9913d",
-    "两周前": "#c8a443",
-    "一个月前": "#8b939c",
-    "两个月前": "#5f9f7a",
-    "三个月前": "#3d6f9f",
-    "六个月前": "#5f8f52",
-    "一年前": "#263b4a",
-}
-SNAPSHOT_DASHES = {
-    "最新": "solid",
-    "3个有价日前": "solid",
-    "一周前": "solid",
-    "一个月前": "dash",
-    "三个月前": "dot",
-    "六个月前": "dashdot",
-    "一年前": "longdash",
-}
-HISTORY_COLORS = ["#3f68b1", "#20a67a", "#e28a2e", "#7e5cc8", "#2689a7", "#b96548", "#6b8f35"]
-SEASONAL_CURRENT_COLOR = "#d63f35"
-SEASONAL_MEAN_COLOR = "#243447"
-SEASONAL_BAND_COLOR = "rgba(110, 124, 137, 0.075)"
-SEASONAL_IQR_COLOR = "rgba(214, 63, 53, 0.055)"
+CURRENT_INK = "#075585"
+HISTORY_INKS = ("#6289a3", "#799db2", "#8fabbc", "#a0b8c5", "#b0c4cf", "#bacbd4", "#c3d1d9")
+HISTORY_DASHES = ("solid", "dash", "solid", "dash", "dot", "dashdot", "dot")
+SEASONAL_MEAN_COLOR = "#768895"
+SEASONAL_BAND_COLOR = "rgba(112, 140, 156, 0.08)"
+SEASONAL_IQR_COLOR = "rgba(108, 147, 171, 0.09)"
+
+
+def comparison_line(lag: int, current: bool, seasonal: bool = False) -> dict:
+    if current:
+        return dict(color=CURRENT_INK, width=4, dash="solid")
+    if seasonal:
+        step = min(max(lag - 1, 0), len(HISTORY_INKS) - 1)
+    else:
+        step = min(int(np.searchsorted([2, 5, 10, 21, 45, 100], lag)), len(HISTORY_INKS) - 1)
+    return dict(color=HISTORY_INKS[step], width=1.65, dash=HISTORY_DASHES[step])
+
+
 ASPECT_SIZES = {
     "PPT 16:9": (1280, 720),
     "Dashboard 宽屏": (1600, 900),
@@ -63,12 +55,22 @@ class CurveEnd:
     date: pd.Timestamp
     value: float
     color: str
+    primary: bool = False
+    group: str | None = None
 
 
 def label_curve_ends(fig: go.Figure, ends: list[CurveEnd], low: float, high: float) -> None:
     """Anchor tags in data coordinates, staggering close values in screen pixels."""
     if not ends:
         return
+    if any(end.group for end in ends):
+        metadata = dict(fig.layout.meta or {})
+        metadata["season_ends"] = [
+            dict(x=end.x.isoformat() if isinstance(end.x, pd.Timestamp) else end.x,
+                 date=end.date.date().isoformat(), value=end.value, color=end.color, primary=end.primary, group=end.group)
+            for end in ends if end.group
+        ]
+        fig.update_layout(meta=metadata)
     margin = fig.layout.margin
     plot_height = fig.layout.height - margin.t - margin.b
     pad = (high - low) * 0.08 if high > low else max(abs(low) * 0.02, 1)
@@ -87,10 +89,13 @@ def label_curve_ends(fig: go.Figure, ends: list[CurveEnd], low: float, high: flo
     for end, anchor, center in zip(ordered, anchors, centers):
         fig.add_annotation(
             x=end.x.isoformat() if isinstance(end.x, pd.Timestamp) else end.x,
-            y=end.value, xref="x", yref="y", text=f"{end.date:%Y-%m-%d}<br><b>{end.value:,.2f}</b>",
+            y=end.value, xref="x", yref="y", name=end.group,
+            text=f"{'最新 · ' if end.primary else ''}{end.date:%Y-%m-%d}<br><b>{end.value:,.2f}</b>",
             showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor=end.color,
             ax=12, ay=round(center - anchor), xanchor="left", yanchor="middle", align="left",
-            font=dict(size=10, color=end.color), bgcolor="#ffffff",
+            font=dict(size=11 if end.primary else 10,
+                      color="white" if end.primary else "#516d7e" if end.color in HISTORY_INKS else end.color),
+            bgcolor=end.color if end.primary else "#ffffff",
             bordercolor=end.color, borderwidth=1, borderpad=3, captureevents=False,
         )
 
@@ -242,11 +247,11 @@ def build_seasonal_chart(
     if show_decile_band and history_year_count >= 3:
         q10 = history_matrix.quantile(0.10, axis=1)
         q90 = history_matrix.quantile(0.90, axis=1)
-        fig.add_trace(go.Scatter(x=plot_index, y=q10, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=plot_index, y=q10, legendgroup="decile", meta={"quantile": .1}, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
         fig.add_trace(
             go.Scatter(
                 x=plot_index,
-                y=q90,
+                y=q90, legendgroup="decile", meta={"quantile": .9},
                 mode="lines",
                 fill="tonexty",
                 fillcolor=SEASONAL_BAND_COLOR,
@@ -258,11 +263,11 @@ def build_seasonal_chart(
     if show_iqr and history_year_count >= 3:
         q25 = history_matrix.quantile(0.25, axis=1)
         q75 = history_matrix.quantile(0.75, axis=1)
-        fig.add_trace(go.Scatter(x=plot_index, y=q25, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=plot_index, y=q25, legendgroup="iqr", meta={"quantile": .25}, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
         fig.add_trace(
             go.Scatter(
                 x=plot_index,
-                y=q75,
+                y=q75, legendgroup="iqr", meta={"quantile": .75},
                 mode="lines",
                 fill="tonexty",
                 fillcolor=SEASONAL_IQR_COLOR,
@@ -277,50 +282,28 @@ def build_seasonal_chart(
                 x=plot_index,
                 y=history_matrix.mean(axis=1),
                 mode="lines",
-                name="历史均值",
-                line=dict(color=SEASONAL_MEAN_COLOR, width=2.5, dash="dash"),
+                name="历史均值", legendgroup="mean",
+                line=dict(color=SEASONAL_MEAN_COLOR, width=1.4, dash="dash"),
                 customdata=[str(key) for key in matrix.index],
                 hovertemplate="日期 %{customdata}<br>历史均值: %{y:,.2f}<extra></extra>",
             )
         )
 
-    history_index = 0
     ends = []
-    for year in matrix.columns:
+    for year in sorted(matrix.columns):
         year_int = int(year)
-        values = matrix[year]
-        if year_int == current_year:
-            fig.add_trace(
-                go.Scatter(
-                    x=plot_index,
-                    y=values,
-                    mode="lines",
-                    name=str(year_int),
-                    line=dict(color=SEASONAL_CURRENT_COLOR, width=4.6),
-                    connectgaps=False,
-                    customdata=[f"{year_int}-{key}" for key in matrix.index],
-                    hovertemplate=f"日期 %{{customdata}}<br>{year_int}: %{{y:,.2f}}<extra></extra>",
-                )
-            )
-        else:
-            fig.add_trace(
-                go.Scatter(
-                    x=plot_index,
-                    y=values,
-                    mode="lines",
-                    name=str(year_int),
-                    line=dict(color=HISTORY_COLORS[history_index % len(HISTORY_COLORS)], width=2.6),
-                    opacity=0.86,
-                    connectgaps=False,
-                    customdata=[f"{year_int}-{key}" for key in matrix.index],
-                    hovertemplate=f"日期 %{{customdata}}<br>{year_int}: %{{y:,.2f}}<extra></extra>",
-                )
-            )
-            history_index += 1
+        group = str(year_int)
+        lag = current_year - year_int
+        line = comparison_line(lag, lag == 0, seasonal=True)
+        fig.add_trace(go.Scatter(
+            x=plot_index, y=matrix[year], mode="lines", name=group, legendgroup=group, legendrank=lag,
+            line=line, connectgaps=False, customdata=[f"{year_int}-{key}" for key in matrix.index],
+            hovertemplate=f"日期 %{{customdata}}<br>{year_int}: %{{y:,.2f}}<extra></extra>",
+        ))
         observed = seasonal_source.loc[seasonal_source.index.year == year_int]
         if not observed.empty:
             last = observed.index[-1]
-            ends.append(CurveEnd(last.replace(year=2001), last, float(observed.iloc[-1]), fig.data[-1].line.color))
+            ends.append(CurveEnd(last.replace(year=2001), last, float(observed.iloc[-1]), line["color"], lag == 0, group))
 
     latest_date = clean.index.max()
     latest_key = latest_date.strftime("%m-%d")
@@ -333,7 +316,7 @@ def build_seasonal_chart(
                 y=[float(clean.iloc[-1])],
                 mode="markers",
                 name="最新点",
-                marker=dict(color=SEASONAL_CURRENT_COLOR, size=13, line=dict(color="white", width=2)),
+                legendgroup=str(current_year), marker=dict(color=CURRENT_INK, size=13, line=dict(color="white", width=2)),
                 showlegend=False,
                 customdata=[latest_date.date().isoformat()],
                 hovertemplate="日期 %{customdata}<br>最新值: %{y:,.2f}<extra></extra>",
@@ -392,6 +375,7 @@ def build_seasonal_chart(
         ticks="outside",
         tickfont=dict(size=12),
     )
+    fig.update_layout(meta=dict(season_current=current_year))
     label_curve_ends(fig, ends, matrix.min().min(), matrix.max().max())
     meta.update(
         {
@@ -572,26 +556,22 @@ def build_curve_snapshot_chart(
         y_values = [float(row[col]) if col is not None and pd.notna(row.get(col, np.nan)) else None for col in columns]
         if all(value is None for value in y_values):
             continue
-        fig.add_trace(
-            go.Scatter(
-                x=x_labels,
-                y=y_values,
-                mode="lines+markers",
-                name=_snapshot_label(label, snap_date),
-                line=dict(color=SNAPSHOT_COLORS.get(label, "#777777"), width=4.2 if is_latest else 2.7, dash=SNAPSHOT_DASHES.get(label, "solid")),
-                marker=dict(size=8 if is_latest else 6),
-                opacity=1 if is_latest else 0.82,
-                connectgaps=False,
-            )
-        )
+        lag = (latest_date - snap_date).days
+        line = comparison_line(lag, is_latest)
+        fig.add_trace(go.Scatter(
+            x=x_labels, y=y_values, mode="lines+markers", name=_snapshot_label(label, snap_date),
+            legendrank=0 if is_latest else lag + 1, line=line,
+            marker=dict(size=7 if is_latest else 3, color=line["color"]), connectgaps=False,
+        ))
         snapshot_values[label] = y_values
         last = max(i for i, value in enumerate(y_values) if value is not None)
-        ends.append(CurveEnd(last, snap_date, y_values[last], fig.data[-1].line.color))
+        ends.append(CurveEnd(last, snap_date, y_values[last], line["color"], is_latest))
         manifest_dates.append(snap_date.date().isoformat())
 
     if not fig.data:
         return _placeholder_chart(chart_id, title or f"{family_label}期限结构", "数据缺失/未找到序列", aspect)
 
+    fig.data = tuple(sorted(fig.data, key=lambda trace: trace.legendrank, reverse=True))
     chart_title = title or f"{family_label}期限结构"
     _apply_report_layout(fig, chart_title, aspect=aspect)
     fig.update_xaxes(title_text="", tickangle=0, type="category", categoryorder="array", categoryarray=x_labels)
@@ -673,7 +653,7 @@ def build_spread_structure_chart(
         return _placeholder_chart(chart_id, title or f"{family_label}价差结构", "数据缺失/未找到序列", aspect)
 
     for x0, x1, fill, label in [
-        (-0.5, 3.5, "rgba(207, 46, 48, 0.035)", "近端"),
+        (-0.5, 3.5, "rgba(44, 102, 136, 0.035)", "近端"),
         (3.5, 7.5, "rgba(79, 111, 143, 0.035)", "中段"),
         (7.5, len(x_values) - 0.5, "rgba(38, 59, 74, 0.035)", "远端"),
     ]:
@@ -689,50 +669,23 @@ def build_spread_structure_chart(
                 font=dict(size=12, color="#7b8791"),
             )
 
-    latest_row = next((row for row in snapshot_rows if row.get("is_latest")), snapshot_rows[0])
-    context_rows = [row for row in snapshot_rows if row is not latest_row]
-    for row in reversed(context_rows):
-        label = row["label"]
-        fig.add_trace(
-            go.Scatter(
-                x=x_values,
-                y=row["values"],
-                mode="lines+markers",
-                name=_snapshot_label(label, row["date"]),
-                line=dict(color=SNAPSHOT_COLORS.get(label, "#777777"), width=2.35, dash=SNAPSHOT_DASHES.get(label, "solid")),
-                marker=dict(size=5.5, color=SNAPSHOT_COLORS.get(label, "#777777"), line=dict(width=0)),
-                opacity=0.74,
-                connectgaps=False,
-            )
-        )
-
-    fig.add_trace(
-        go.Scatter(
-            x=x_values,
-            y=latest_row["values"],
-            mode="lines",
-            name="最新结构填充",
-            line=dict(color="rgba(207, 46, 48, 0.1)", width=0),
-            fill="tozeroy",
-            fillcolor="rgba(207, 46, 48, 0.13)",
-            hoverinfo="skip",
-            showlegend=False,
+    latest_row = next((row for row in snapshot_rows if row["is_latest"]), None)
+    ends = []
+    levels = [0.0]
+    for row in sorted(snapshot_rows, key=lambda item: (item["is_latest"], item["date"])):
+        lag = (latest_date - row["date"]).days
+        primary = row["is_latest"]
+        line = comparison_line(lag, primary)
+        fig.add_trace(go.Scatter(
+            x=x_values, y=row["values"], mode="lines+markers", name=_snapshot_label(row["label"], row["date"]),
+            legendrank=0 if primary else lag + 1, line=line, marker=dict(color=line["color"], size=8 if primary else 3),
             connectgaps=False,
-        )
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=x_values,
-            y=latest_row["values"],
-            mode="lines+markers",
-            name=_snapshot_label(latest_row["label"], latest_row["date"]),
-            line=dict(color=SNAPSHOT_COLORS["最新"], width=4.8, dash="solid"),
-            marker=dict(size=9, color=SNAPSHOT_COLORS["最新"], line=dict(color="white", width=1.4)),
-            connectgaps=False,
-        )
-    )
+        ))
+        last = max(i for i, value in enumerate(row["values"]) if value is not None)
+        ends.append(CurveEnd(last, row["date"], row["values"][last], line["color"], primary))
+        levels.extend(value for value in row["values"] if value is not None)
 
-    latest_values = pd.Series(latest_row["values"], dtype="float64")
+    latest_values = pd.Series(latest_row["values"] if latest_row else [], dtype="float64")
     latest_values = latest_values.dropna()
     if not latest_values.empty:
         max_idx = int(latest_values.idxmax())
@@ -774,19 +727,12 @@ def build_spread_structure_chart(
         hovermode="x unified",
     )
     week_row = next((row for row in snapshot_rows if row.get("label") == "一周前"), None)
-    ends = []
-    levels = [0.0]
-    for row in snapshot_rows:
-        last = max(i for i, value in enumerate(row["values"]) if value is not None)
-        color = SNAPSHOT_COLORS["最新"] if row is latest_row else SNAPSHOT_COLORS.get(row["label"], "#777777")
-        ends.append(CurveEnd(last, row["date"], row["values"][last], color))
-        levels.extend(value for value in row["values"] if value is not None)
     label_curve_ends(fig, ends, min(levels), max(levels))
     structure_meta = _structure_metrics(
         plot_tenors,
         latest_row["values"],
         week_row["values"] if week_row is not None else None,
-    )
+    ) if latest_row else {}
     return ChartArtifact(
         chart_id=chart_id,
         title=chart_title,

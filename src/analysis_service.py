@@ -332,7 +332,8 @@ class DashboardAnalysisService:
         ).dropna()
         bounded_lookback = max(60, min(int(lookback_observations), 10000))
         sample = filtered.tail(bounded_lookback)
-        risk = summarize_risk_metrics(sample)
+        risk_basis = resolve_metric_metadata(resolved_source, resolved_metric).get("risk_basis")
+        risk = summarize_risk_metrics(sample, {"return_basis": risk_basis})
         try:
             seasonality = seasonal_stats(sample, years=max(3, min(int(seasonal_years), 15)))
         except Exception as exc:

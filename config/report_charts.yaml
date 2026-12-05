@@ -1,22 +1,26 @@
 snapshot_offsets:
   - label: 最新
     days: 0
+  - label: 1个有价日前
+    observations: 1
   - label: 3个有价日前
     observations: 3
   - label: 一周前
     days: 7
+  - label: 两周前
+    days: 14
   - label: 一个月前
-    days: 31
+    months: 1
   - label: 三个月前
-    days: 93
+    months: 3
 
 state_metrics:
   - id: fei
-    label: FEI
+    label: FEI 01月
     source: manual
     candidates: [FEI01]
   - id: cp
-    label: CP
+    label: CP 01月
     source: manual
     candidates: [CP01]
   - id: mopj
@@ -28,15 +32,15 @@ state_metrics:
     source: manual
     candidates: [Brent, BRENT, Brent01]
   - id: pp
-    label: PP
+    label: PP 活跃合约
     source: wind_continue
-    candidates: [PP_c, PP01]
+    candidates: [PP_c]
   - id: pg
-    label: PG
+    label: PG 01月
     source: wind
     candidates: [LPG01]
   - id: propylene_futures
-    label: 丙烯期货
+    label: PL 连续合约
     source: wind_continue
     candidates: [PL_c]
   - id: pp_pl_spread
@@ -52,9 +56,9 @@ state_metrics:
     source: portfolios
     candidates: [FEI_MOPJ_01]
   - id: pdh_margin
-    label: PDH利润
+    label: 外盘 PDH 01月
     source: portfolios
-    candidates: [FEI_PDH_01, Domestic_PDH_01]
+    candidates: [FEI_PDH_01]
   - id: downstream_profit
     label: 下游综合利润
     source: downstream
@@ -105,6 +109,15 @@ state_metrics:
     candidates: [Naphtha C+F Japan Cargo $/mt (NextGen MOC)]
 
 charts:
+  profit_contributions: {type: weekly_research, title: 下游综合利润周变化贡献}
+  position_monitor: {type: weekly_research, title: 固定头寸周监控}
+  matched_calendar_spreads: {type: weekly_research, title: PP、L 与 PL 同月差对照}
+  basket_contributions: {type: weekly_research, title: L+PP-MOPJ 周变化分解}
+  regional_basis: {type: weekly_research, title: 山东与进口丙烯基差对照}
+  netback_spot: {type: weekly_research, title: 下游综合净回值与山东现货}
+  domestic_pdh_weekly_curve: {type: position_curve, category: Domestic_PDH, title: 内盘 PDH 合成价差}
+  l_pp_weekly_curve: {type: position_curve, category: "L − PP", title: L−PP}
+  polymer_weekly_curve: {type: position_curve, category: L+PP-MOPJ, title: L+PP-MOPJ}
   fei_seasonal:
     type: seasonal
     title: FEI季节性
@@ -127,9 +140,9 @@ charts:
     candidates: [Brent, BRENT, Brent01]
   pdh_margin_seasonal:
     type: seasonal
-    title: PDH利润季节性
+    title: 外盘PDH利润季节性
     source: portfolios
-    candidates: [FEI_PDH_01, Domestic_PDH_01]
+    candidates: [FEI_PDH_01]
   downstream_profit_seasonal:
     type: seasonal
     title: 下游综合利润季节性
@@ -213,29 +226,29 @@ charts:
 
   pdh_margin_mplus_seasonal:
     type: seasonal
-    title: PDH利润动态近月季节性
-    title_template: "PDH利润 {month_label}（{tenor}月）季节性"
+    title: 外盘PDH利润动态近月季节性
+    title_template: "外盘PDH利润 {month_label}（{tenor}月）季节性"
     source: portfolios
     dynamic_tenor:
       offset: 1
       avoid: ["01", "05", "09"]
       fallback_offset: 2
-    candidate_templates: ["FEI_PDH_{tenor}", "Domestic_PDH_{tenor}"]
+    candidate_templates: ["FEI_PDH_{tenor}"]
   pdh_margin_01_seasonal:
     type: seasonal
-    title: PDH利润 01月季节性
+    title: 外盘PDH利润 01月季节性
     source: portfolios
-    candidates: [FEI_PDH_01, Domestic_PDH_01]
+    candidates: [FEI_PDH_01]
   pdh_margin_05_seasonal:
     type: seasonal
-    title: PDH利润 05月季节性
+    title: 外盘PDH利润 05月季节性
     source: portfolios
-    candidates: [FEI_PDH_05, Domestic_PDH_05]
+    candidates: [FEI_PDH_05]
   pdh_margin_09_seasonal:
     type: seasonal
-    title: PDH利润 09月季节性
+    title: 外盘PDH利润 09月季节性
     source: portfolios
-    candidates: [FEI_PDH_09, Domestic_PDH_09]
+    candidates: [FEI_PDH_09]
   pdh_margin_structure:
     type: spread_structure
     title: 外盘PDH月度结构
@@ -465,6 +478,18 @@ charts:
 
 weekly:
   sections:
+    - id: position_watch
+      title: 固定头寸周监控
+      description: 同时跟踪 01、05、09 合约的报价与周变化，并按固定头寸查看逐月结构。
+      charts: [position_monitor, domestic_pdh_weekly_curve, l_pp_weekly_curve, polymer_weekly_curve]
+    - id: market_comparison
+      title: 月差与组合驱动
+      description: 对齐 PP、L 与 PL 的交割月份，并拆分加权组合的周变化。
+      charts: [matched_calendar_spreads, basket_contributions]
+    - id: downstream_attribution
+      title: 下游利润贡献与现货估值
+      description: 观察综合利润的分项贡献、下游净回值与山东现货的距离，以及国内与进口基差。
+      charts: [profit_contributions, netback_spot, regional_basis]
     - id: pdh
       title: PDH板块
       description: PP销售端减丙烷进口成本端，近端观察M+1窗口，1/5/9观察主力合约窗口。
@@ -522,7 +547,7 @@ daily:
   sections:
     - id: key_curves
       title: 核心结构快照
-      charts: [fei_curve_snapshots, mopj_curve_snapshots, pl_curve_snapshots, fei_mopj_structure, fei_cp_structure, pp_pl_structure, pdh_margin_seasonal]
+      charts: [fei_curve_snapshots, mopj_curve_snapshots, pl_curve_snapshots, fei_mopj_structure, fei_cp_structure, pp_pl_structure]
     - id: seasonal_deviation
       title: 季节性偏离
       charts: [fei_seasonal, pdh_margin_seasonal, downstream_profit_seasonal]

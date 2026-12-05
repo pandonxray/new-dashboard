@@ -34,10 +34,10 @@ try:
         decompose_change_between_dates,
         run_driver_scenarios,
     )
-    from .research_workbench import render_series_view, render_workbench, select_polymer_weight, show_research_chart
+    from .research_workbench import quote_summary, render_series_view, render_workbench, select_polymer_weight, show_research_chart
     from .monthly_research import strategy_month
     from .research_charts import history_chart, research_chart
-    from .industry_engine import POWDER_REGION_METRICS
+    from .industry_engine import NETBACK_WEIGHTS, NORMALIZED_NETBACK, POWDER_REGION_METRICS
     from .metric_metadata import resolve_metric_metadata
     from .portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_label, polymer_mopj_strategies
     from .season_legend import show_chart
@@ -56,10 +56,10 @@ except ImportError:
         decompose_change_between_dates,
         run_driver_scenarios,
     )
-    from src.research_workbench import render_series_view, render_workbench, select_polymer_weight, show_research_chart
+    from src.research_workbench import quote_summary, render_series_view, render_workbench, select_polymer_weight, show_research_chart
     from src.monthly_research import strategy_month
     from src.research_charts import history_chart, research_chart
-    from src.industry_engine import POWDER_REGION_METRICS
+    from src.industry_engine import NETBACK_WEIGHTS, NORMALIZED_NETBACK, POWDER_REGION_METRICS
     from src.metric_metadata import resolve_metric_metadata
     from src.portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_label, polymer_mopj_strategies
     from src.season_legend import show_chart
@@ -903,7 +903,7 @@ def _render_market_header(title: str, source_key: str, workbook_path: str, formu
     _render_formula_box(formula, note)
 
 
-def _render_risk_section(series: pd.Series, controls: dict[str, float], unit: str) -> None:
+def _render_risk_section(series: pd.Series, controls: dict[str, float], unit: str, basis: str | None = None) -> None:
     st.subheader("风险与定位")
     risk_cfg = {
         "percentile_windows": sorted(set(METRIC_CONFIG.get("risk", {}).get("percentile_windows", []) + [int(controls["percentile_window"])])),
@@ -913,7 +913,7 @@ def _render_risk_section(series: pd.Series, controls: dict[str, float], unit: st
         "var_horizons": sorted(set(METRIC_CONFIG.get("risk", {}).get("var_horizons", []) + [int(controls["var_horizon"])])),
         "var_confidence_levels": sorted(set(METRIC_CONFIG.get("risk", {}).get("var_confidence_levels", []) + [float(controls["var_confidence"])])),
     }
-    report = build_risk_report(series, risk_cfg)
+    report = build_risk_report(series, {**risk_cfg, "return_basis": basis})
     custom_percentile_all = percentile_of_value(series, controls["custom_value"])
     custom_percentile_window = percentile_of_value(series, controls["custom_value"], int(controls["percentile_window"]))
     custom_zscore = zscore_of_value(series, controls["custom_value"], int(controls["zscore_window"]))
@@ -922,6 +922,7 @@ def _render_risk_section(series: pd.Series, controls: dict[str, float], unit: st
         int(controls["var_lookback"]),
         int(controls["var_horizon"]),
         float(controls["var_confidence"]),
+        basis=basis,
     )
     relative = return_basis == "pct_change"
     risk_style = "ratio_pct" if relative else "number"
@@ -931,7 +932,8 @@ def _render_risk_section(series: pd.Series, controls: dict[str, float], unit: st
     top[0].metric("当前值", _format_metric(report["current_value"]))
     top[1].metric("全历史百分位", _format_metric(report["full_history_percentile"], style="percentile"))
     top[2].metric(f"最近{int(controls['percentile_window'])}日百分位", _format_metric(report["window_percentiles"][int(controls["percentile_window"])], style="percentile"))
-    top[3].metric("全历史最大回撤", _format_metric(report["max_drawdown"]["full"], style="ratio_pct"))
+    drawdown_label = "最大回撤" if relative else "最大峰谷跌幅"
+    top[3].metric(f"全历史{drawdown_label} · {risk_unit}", _format_metric(report["max_drawdown"]["full"], style=risk_style))
 
     middle = st.columns(5)
     middle[0].metric("输入值", _format_metric(controls["custom_value"]))
@@ -957,7 +959,7 @@ def _render_risk_section(series: pd.Series, controls: dict[str, float], unit: st
         _render_metric_table(f"年化波动（{risk_unit}）", {f"{k}日": v for k, v in report["volatility"].items()}, risk_style)
     with bottom_right:
         mdd = {("全历史" if k == "full" else f"{k}日"): v for k, v in report["max_drawdown"].items()}
-        _render_metric_table("最大回撤", mdd, style="ratio_pct")
+        _render_metric_table(f"{drawdown_label}（{risk_unit}）", mdd, style=risk_style)
 
 
 def _render_time_series_chart(series: pd.Series, title: str, color: str, key: str | None = None, unit: str = "") -> None:
@@ -1992,7 +1994,8 @@ def _render_market_view(
             _render_driver_analysis(driver_package)
 
     with risk_tab:
-        _render_risk_section(series, controls, "组合单位" if combo_frame is not None else metadata["unit"])
+        _render_risk_section(series, controls, "组合单位" if combo_frame is not None else metadata["unit"],
+                             "diff" if combo_frame is not None else metadata.get("risk_basis"))
     with seasonal_tab:
         _render_seasonality_section_soft(series, title, metadata["unit"])
 
@@ -2004,6 +2007,7 @@ def _render_downstream_board(downstream_df: pd.DataFrame, downstream_meta: pd.Da
         st.info("当前工作簿没有可展示的下游指标。")
         return
     snapshots: dict[str, tuple[object, str]] = {}
+    downstream_df = downstream_df.loc[:pd.Timestamp(cutoff)]
     for column in downstream_df.columns:
         clean = downstream_df[column].dropna()
         snapshots[column] = (clean.iloc[-1], clean.index[-1].date().isoformat()) if not clean.empty else (float("nan"), "无有效数据")
@@ -2025,7 +2029,7 @@ def _render_downstream_board(downstream_df: pd.DataFrame, downstream_meta: pd.Da
         </style>""",
         unsafe_allow_html=True,
     )
-    with st.container(key="downstream_headlines"):
+    with st.expander("下游主要指标快照"):
         top = st.columns(4)
         for column, (label, metric) in zip(top, headline_metrics):
             value, date = snapshots.get(metric, (float("nan"), "无有效数据"))
@@ -2060,6 +2064,14 @@ def _render_downstream_board(downstream_df: pd.DataFrame, downstream_meta: pd.Da
     metric_options = selectable.loc[selectable["category"] == category, "metric"].tolist()
     metric_name = selection[1].selectbox("指标", metric_options, key=f"downstream_metric_{category}")
     formula, note = _lookup_downstream_meta(downstream_meta, metric_name)
+    quote_summary(downstream_df[metric_name].dropna(), metric_name, "元/吨", formula)
+    if metric_name in ("综合净回值", NORMALIZED_NETBACK) and NORMALIZED_NETBACK in downstream_df:
+        comparable = downstream_df[["综合净回值", NORMALIZED_NETBACK]].dropna()
+        if not comparable.empty:
+            row = comparable.iloc[-1]
+            st.caption(f"{comparable.index[-1]:%Y-%m-%d} 同日核对 · 原权重 {sum(NETBACK_WEIGHTS.values()):.2%}："
+                       f"{row.iloc[0]:,.2f} 元/吨　｜　七项归一：{row.iloc[1]:,.2f} 元/吨　｜　"
+                       f"差额 {row.iloc[1] - row.iloc[0]:+,.2f} 元/吨")
     view = st.radio("分析视图", ["季节性", "历史走势", "同类对比"], horizontal=True, key="downstream_view")
     if view == "同类对比":
         compare_frame = downstream_df.loc[:cutoff, metric_options].dropna(how="all").tail(180).dropna(axis=1, how="all")
@@ -2097,18 +2109,63 @@ def _render_data_preview(
     downstream_meta: pd.DataFrame,
     basis_meta: pd.DataFrame,
     basis_formula_df: pd.DataFrame,
+    strategies: pd.DataFrame,
+    workbook: Path,
 ) -> None:
-    _render_section_intro("Data", "数据预览", "这里保留原始表和组合结果，方便抽查口径，不抢主工作面的视觉重心。")
-    tab_names = [
-        "Wind",
-        "Continuous Futures",
-        "Manual",
-        "Spot Industry",
-        "Basis",
-        "Downstream Profit",
-        "Preset Portfolio",
-        "Mapping",
-    ]
+    st.subheader("数据目录")
+    groups = {"wind": "Wind 分月期货", "wind_continue": "连续与活跃合约", "manual": "外盘报价",
+              "spot": "现货产业链", "basis_formula": "基差与计算字段", "downstream": "下游指标", "portfolios": "固定组合"}
+    frames = {**sources, "basis_formula": basis_formula_df, "portfolios": portfolios}
+    search_col, source_col = st.columns([2, 1])
+    query = search_col.text_input("搜索指标、代码或公式", key="catalog_query").strip().casefold()
+    selected = source_col.selectbox("数据分类", ["全部", *groups.values()], key="catalog_source")
+    strategy_formulas = dict(zip(strategies["StrategyName"], strategies["Formula"]))
+    meta_rows = pd.concat([basis_meta, downstream_meta], ignore_index=True)
+    formulas = dict(zip(meta_rows.get("metric", []), meta_rows.get("formula", [])))
+    rows = []
+    for source, label in groups.items():
+        if selected not in ("全部", label):
+            continue
+        frame = frames[source]
+        window = frame.dropna(how="all").tail(20)
+        for name in frame:
+            formula = str((strategy_formulas if source == "portfolios" else formulas).get(name, ""))
+            if query and query not in f"{name} {label} {formula}".casefold():
+                continue
+            values = frame[name].dropna()
+            unit = frame.attrs.get("column_units", {}).get(name) or resolve_metric_metadata(source, name)["unit"]
+            last = values.iloc[-1] if len(values) else None
+            numeric = pd.to_numeric(last, errors="coerce")
+            source_text = str(last) if last is not None and pd.isna(numeric) else ""
+            rows.append({"指标": name, "分类": label, "单位": "文本" if source_text else unit, "最新值": numeric,
+                         "最新文本记录": source_text,
+                         "最近报价": values.index[-1].date() if len(values) else None,
+                         "最早报价": values.index[0].date() if len(values) else None, "有效观测数": len(values),
+                         "近20个源观察日缺口": int(window[name].isna().sum()), "公式或字段": formula or name})
+    st.caption(f"匹配 {len(rows)} 条序列。缺口按同一数据源最近 20 个有报价日统计。")
+    if rows:
+        table = pd.DataFrame(rows)
+        event = st.dataframe(table, hide_index=True, use_container_width=True, on_select="rerun",
+                             selection_mode="single-row", key=f"catalog_rows_{selected}_{query}")
+        if event.selection.rows:
+            row = table.iloc[event.selection.rows[0]]
+            source = next(key for key, label in groups.items() if label == row["分类"])
+            detail = frames[source][row["指标"]].dropna()
+            if row["单位"] == "文本":
+                st.dataframe(detail.rename(row["指标"]).sort_index(ascending=False), use_container_width=True)
+            elif not detail.empty:
+                detail_view = st.radio("目录指标图", ["历史走势", "季节性"], horizontal=True, key="catalog_chart_type")
+                render_series_view(pd.to_numeric(detail, errors="coerce").dropna(), row["指标"], row["单位"],
+                                   workbook, detail.index[-1],
+                                   row["公式或字段"], detail_view, scope="catalog")
+    else:
+        st.info("没有匹配项。可以搜索交割月、地区或计算公式中的字段。")
+    with st.expander("原始数据明细与字段映射"):
+        _render_source_tables(sources, portfolios, downstream_meta, basis_meta, basis_formula_df)
+
+
+def _render_source_tables(sources, portfolios, downstream_meta, basis_meta, basis_formula_df) -> None:
+    tab_names = ["Wind 分月", "连续合约", "外盘报价", "现货产业链", "基差", "下游指标", "预设组合", "字段映射"]
     wind_tab, wind_continue_tab, manual_tab, spot_tab, basis_tab, downstream_tab, preset_tab, meta_tab = st.tabs(tab_names)
     with wind_tab:
         st.dataframe(sources["wind"].tail(200), use_container_width=True)
@@ -2164,7 +2221,7 @@ def run_dashboard_app() -> None:
         render_workbench(page, workbook, sources, portfolios, strategy_df, downstream_meta, APP_CONFIG)
         return
     if page == "数据目录":
-        _render_data_preview(sources, portfolios, downstream_meta, basis_meta, basis_formula_df)
+        _render_data_preview(sources, portfolios, downstream_meta, basis_meta, basis_formula_df, strategy_df, workbook)
         return
     if page == "下游指标":
         _render_downstream_board(sources["downstream"], downstream_meta, workbook, latest_reference_date(sources))

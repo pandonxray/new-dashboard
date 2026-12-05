@@ -59,13 +59,11 @@ def zscore_of_value(series: pd.Series, value: float, window: int) -> float:
     return (value - mean) / std
 
 
-def _return_series(series: pd.Series) -> tuple[pd.Series, str]:
-    clean = series.dropna()
-    if clean.empty:
-        return pd.Series(dtype=float), "pct_change"
-    if (clean > 0).all():
-        return series.pct_change(), "pct_change"
-    return series.diff(), "diff"
+def _return_series(series: pd.Series, basis: str | None = None, horizon: int = 1) -> tuple[pd.Series, str]:
+    clean = series.dropna().sort_index()
+    if basis == "diff" or clean.le(0).any():
+        return clean.diff(horizon), "diff"
+    return clean.pct_change(horizon, fill_method=None), "pct_change"
 
 
 def var_es(returns: pd.Series, confidence: float = 0.95) -> tuple[float, float]:
@@ -82,11 +80,11 @@ def var_es_over_window(
     lookback_window: int,
     horizon: int = 1,
     confidence: float = 0.95,
+    basis: str | None = None,
 ) -> tuple[float, float, str]:
-    returns, return_basis = _return_series(series)
-    sample = returns.dropna().iloc[-lookback_window:]
-    if horizon > 1:
-        sample = sample.rolling(horizon).sum().dropna()
+    _, return_basis = _return_series(series, basis)
+    window = series.dropna().sort_index().tail(lookback_window + 1)
+    sample, _ = _return_series(window, return_basis, horizon)
     var_value, es_value = var_es(sample, confidence)
     return var_value, es_value, return_basis
 
@@ -109,21 +107,18 @@ def ewma_volatility(series: pd.Series, span: int = 60, annualization: int = 252)
     return returns.ewm(span=span, adjust=False).std(bias=False) * np.sqrt(annualization)
 
 
-def max_drawdown(series: pd.Series) -> float:
-    s = series.dropna()
-    if s.empty:
-        return np.nan
-    cummax = s.cummax()
-    drawdown = (s - cummax) / cummax.abs().replace(0, np.nan)
-    return float(drawdown.min())
+def max_drawdown(series: pd.Series, basis: str | None = None) -> float:
+    return float(drawdown_series(series, basis).min())
 
 
-def drawdown_series(series: pd.Series) -> pd.Series:
+def drawdown_series(series: pd.Series, basis: str | None = None) -> pd.Series:
     s = series.sort_index().dropna()
     if s.empty:
         return pd.Series(dtype=float)
     peak = s.cummax()
-    return (s - peak) / peak.abs().replace(0, np.nan)
+    if basis == "diff" or s.le(0).any():
+        return s - peak
+    return s / peak - 1
 
 
 def rolling_correlation(series_a: pd.Series, series_b: pd.Series, window: int = 60) -> pd.Series:
@@ -221,8 +216,8 @@ def build_risk_report(series: pd.Series, risk_config: dict | None = None) -> dic
     var_horizons = risk_config.get("var_horizons", [1, 5])
     var_conf_levels = risk_config.get("var_confidence_levels", [0.95, 0.99])
 
-    returns, return_basis = _return_series(series)
-    clean = series.dropna()
+    returns, return_basis = _return_series(series, risk_config.get("return_basis"))
+    clean = series.dropna().sort_index()
 
     report: dict[str, object] = {
         "current_value": float(clean.iloc[-1]) if not clean.empty else np.nan,
@@ -231,7 +226,7 @@ def build_risk_report(series: pd.Series, risk_config: dict | None = None) -> dic
         "window_percentiles": {},
         "zscores": {},
         "volatility": {},
-        "max_drawdown": {"full": max_drawdown(series)},
+        "max_drawdown": {"full": max_drawdown(clean, return_basis)},
         "var": {},
         "es": {},
     }
@@ -240,19 +235,21 @@ def build_risk_report(series: pd.Series, risk_config: dict | None = None) -> dic
         int(window): historical_percentile(series, int(window)) for window in percentile_windows
     }
     report["zscores"] = {
-        int(window): float(rolling_zscore(series, int(window)).iloc[-1]) for window in zscore_windows
+        int(window): zscore_of_value(clean, report["current_value"], int(window)) if len(clean) >= int(window) else np.nan
+        for window in zscore_windows
     }
     report["volatility"] = {
-        int(window): float(rolling_volatility(returns, int(window)).iloc[-1]) for window in volatility_windows
+        int(window): float(rolling_volatility(returns, int(window)).iloc[-1]) if not returns.empty else np.nan
+        for window in volatility_windows
     }
 
     for window in mdd_windows:
-        sample = series.dropna().iloc[-int(window) :]
-        report["max_drawdown"][int(window)] = max_drawdown(sample)
+        sample = clean.iloc[-int(window) :]
+        report["max_drawdown"][int(window)] = max_drawdown(sample, return_basis)
 
     for horizon in var_horizons:
         horizon = int(horizon)
-        horizon_returns = returns if horizon == 1 else returns.rolling(horizon).sum()
+        horizon_returns, _ = _return_series(clean, return_basis, horizon)
         for confidence in var_conf_levels:
             label = f"{horizon}D_{int(confidence * 100)}"
             var_value, es_value = var_es(horizon_returns, float(confidence))

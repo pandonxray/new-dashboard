@@ -10,6 +10,13 @@ source_defaults:
   derived: {source_label: 派生计算, unit: 元/吨, frequency: 工作日, lag_tolerance_days: 4}
 
 rules:
+  - {source: portfolios, pattern: '.*', risk_basis: diff}
+  - {source: basis, pattern: '.*', risk_basis: diff}
+  - {source: basis_formula, pattern: '.*', risk_basis: diff}
+  - {source: downstream, pattern: '利润|价差', risk_basis: diff}
+  - {source: manual, pattern: 'differ|Premium/Discount', risk_basis: diff}
+  - {source: manual, pattern: '^(Brent|BRENT)(01)?$', unit: 美元/桶}
+  - {source: manual, pattern: '^(MB Spot|USGC terminal)', unit: 待核}
   - {source: manual, pattern: '^USDCHY$', unit: 人民币/美元}
   - {source: portfolios, pattern: '^FEI_(MOPJ|CP|MB)_', unit: 美元/吨}
   - {source: portfolios, pattern: '^FEI_PDH_', unit: 元/吨}
@@ -18,7 +25,8 @@ rules:
   - {source: basis, pattern: '^PL_basis_', unit: 元/吨}
   - {source: basis_formula, pattern: '^PL_basis_', unit: 元/吨}
   - source: manual
-    pattern: '^(Kpler|港口库存|华东港口库存|丙烯港口库存)'
+    pattern: '^(Kpler|arrival|港口库存|华东港口库存|丙烯港口库存)'
+    unit: 待核
     frequency: 周度
     lag_tolerance_days: 9
 

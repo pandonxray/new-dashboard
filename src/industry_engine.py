@@ -165,6 +165,8 @@ NETBACK_WEIGHTS = {
     "粉料净回值": 0.2693376,
 }
 
+NORMALIZED_NETBACK = "综合净回值（七项归一）"
+
 
 def _resolve_first_available(frame: pd.DataFrame, candidates: list[str]) -> tuple[pd.Series, str | None]:
     for name in candidates:
@@ -372,6 +374,8 @@ def build_propylene_profit_dashboard(spot_df: pd.DataFrame) -> tuple[pd.DataFram
     for metric_name in NETBACK_WEIGHTS:
         composite_netback_frame[metric_name] = result[metric_name]
     result["综合净回值"] = _weighted_sum_strict(composite_netback_frame, NETBACK_WEIGHTS)
+    netback_coverage = sum(NETBACK_WEIGHTS.values())
+    result[NORMALIZED_NETBACK] = result["综合净回值"] / netback_coverage
 
     source_reference = spot_df.dropna(how="all").index.max() if not spot_df.empty else pd.NaT
     profit_warning = ""
@@ -411,13 +415,18 @@ def build_propylene_profit_dashboard(spot_df: pd.DataFrame) -> tuple[pd.DataFram
         {
             "metric": "综合净回值",
             "category": "综合",
-            "formula": "按同样权重汇总各净回值（不含环氧氯丙烷净回值）；任一项缺失时该日不计算",
+            "formula": f"七项净回值按原始权重直接加总（合计 {netback_coverage:.5%}）；任一项缺失时该日不计算",
             "note": "；".join(text for text in (netback_warning, powder_rule) if text),
             "source_notes": powder_rule,
             "quality_warning": "；".join(text for text in (netback_warning, powder_warning) if text),
         }
     )
 
+    metadata_rows.append({
+        **metadata_rows[-1],
+        "metric": NORMALIZED_NETBACK,
+        "formula": f"同日原权重综合净回值 ÷ {netback_coverage:.7f}；七项均有有效报价时计算",
+    })
     metadata = pd.DataFrame(metadata_rows).fillna("")
     result = result.sort_index()
     result.attrs["metric_metadata"] = {str(row["metric"]): row for row in metadata.to_dict("records")}

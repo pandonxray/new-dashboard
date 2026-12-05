@@ -34,14 +34,14 @@ try:
         decompose_change_between_dates,
         run_driver_scenarios,
     )
-    from .research_workbench import render_workbench, select_polymer_weight, show_research_chart
+    from .research_workbench import render_series_view, render_workbench, select_polymer_weight, show_research_chart
     from .monthly_research import strategy_month
     from .research_charts import history_chart
     from .industry_engine import POWDER_REGION_METRICS
     from .metric_metadata import resolve_metric_metadata
     from .portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_label, polymer_mopj_strategies
     from .season_legend import show_chart
-    from .chart_factory import CURRENT_INK, comparison_line, CurveEnd, build_seasonal_chart, build_spread_structure_chart, label_curve_ends
+    from .chart_factory import SEASON_CURRENT_INK, comparison_line, CurveEnd, build_seasonal_chart, build_spread_structure_chart, label_curve_ends
     from .report_pages import render_report_page
     from .risk_engine import build_risk_report, percentile_of_value, var_es_over_window, zscore_of_value
     from .seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
@@ -56,14 +56,14 @@ except ImportError:
         decompose_change_between_dates,
         run_driver_scenarios,
     )
-    from src.research_workbench import render_workbench, select_polymer_weight, show_research_chart
+    from src.research_workbench import render_series_view, render_workbench, select_polymer_weight, show_research_chart
     from src.monthly_research import strategy_month
     from src.research_charts import history_chart
     from src.industry_engine import POWDER_REGION_METRICS
     from src.metric_metadata import resolve_metric_metadata
     from src.portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_label, polymer_mopj_strategies
     from src.season_legend import show_chart
-    from src.chart_factory import CURRENT_INK, comparison_line, CurveEnd, build_seasonal_chart, build_spread_structure_chart, label_curve_ends
+    from src.chart_factory import SEASON_CURRENT_INK, comparison_line, CurveEnd, build_seasonal_chart, build_spread_structure_chart, label_curve_ends
     from src.report_pages import render_report_page
     from src.risk_engine import build_risk_report, percentile_of_value, var_es_over_window, zscore_of_value
     from src.seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
@@ -1334,9 +1334,9 @@ def _render_lunar_seasonality_section(series: pd.Series, title: str, years: int)
     if latest_axis_label in matrix.index:
         fig.add_trace(go.Scatter(x=[latest_axis_label], y=[latest_value], mode="markers", name="最新点",
                                  legendgroup=str(latest_lunar_year), showlegend=False,
-                                 marker=dict(color=CURRENT_INK, size=12, line=dict(color="white", width=2))))
+                                 marker=dict(color=SEASON_CURRENT_INK, size=12, line=dict(color="white", width=2))))
         ends.append(CurveEnd(x_values.index(latest_axis_label), latest_date, latest_value,
-                             CURRENT_INK, True, str(latest_lunar_year)))
+                             SEASON_CURRENT_INK, True, str(latest_lunar_year)))
 
     chart_title = f"{title} 农历季节性" if title else "农历季节性曲线"
     subtitle = (
@@ -1973,8 +1973,12 @@ def _render_market_view(
         _render_seasonality_section_soft(series, title, metadata["unit"])
 
 
-def _render_downstream_board(downstream_df: pd.DataFrame, downstream_meta: pd.DataFrame) -> None:
-    _render_section_intro("Downstream", "下游指标板块", "统一查看粉料分层价格、利润、净回值和综合指标。")
+def _render_downstream_board(downstream_df: pd.DataFrame, downstream_meta: pd.DataFrame,
+                             workbook: Path, cutoff: pd.Timestamp | None) -> None:
+    st.subheader("下游指标")
+    if downstream_df.empty or downstream_meta.empty or cutoff is None:
+        st.info("当前工作簿没有可展示的下游指标。")
+        return
     snapshots: dict[str, tuple[object, str]] = {}
     for column in downstream_df.columns:
         clean = downstream_df[column].dropna()
@@ -2008,8 +2012,9 @@ def _render_downstream_board(downstream_df: pd.DataFrame, downstream_meta: pd.Da
         if warning:
             st.warning(warning)
 
-    preferred_categories = ["粉料价格", "利润", "净回值", "综合"]
-    available_category_set = set(downstream_meta["category"].astype(str)) - {"原始映射"}
+    preferred_categories = ["综合", "利润", "净回值", "粉料价格"]
+    selectable = downstream_meta[downstream_meta["metric"].isin(downstream_df.columns)]
+    available_category_set = set(selectable["category"].astype(str)) - {"原始映射"}
     available_categories = [category for category in preferred_categories if category in available_category_set]
     available_categories.extend(sorted(available_category_set - set(available_categories)))
 
@@ -2023,27 +2028,32 @@ def _render_downstream_board(downstream_df: pd.DataFrame, downstream_meta: pd.Da
             value, date = snapshots[metric_name]
             snapshot_rows.append({"分类": category, "指标": metric_name, "最新值": _format_metric(value), "有效观察日": date})
 
-    left, right = st.columns([1.1, 1.9])
-    with left:
-        st.subheader("最新快照")
-        st.dataframe(pd.DataFrame(snapshot_rows), use_container_width=True, hide_index=True)
-    with right:
-        selection = st.columns(2)
-        category = selection[0].selectbox("指标分类", available_categories, key="downstream_category")
-        metric_options = downstream_meta.loc[downstream_meta["category"] == category, "metric"].tolist()
-        metric_name = selection[1].selectbox("指标", metric_options, key="downstream_metric")
-        formula, note = _lookup_downstream_meta(downstream_meta, metric_name)
-        _render_formula_box(formula, note)
-        metric_series = downstream_df[metric_name].dropna()
-        _render_time_series_chart(metric_series, f"{metric_name} 历史走势", SOURCE_COLORS["downstream"], unit="元/吨")
-
-        compare_metrics = downstream_meta.loc[downstream_meta["category"] == category, "metric"].tolist()
-        compare_frame = downstream_df[compare_metrics].dropna(how="all").tail(180)
+    if not available_categories:
+        st.info("当前工作簿的下游指标未匹配到分类。")
+        return
+    selection = st.columns([1, 2])
+    category = selection[0].selectbox("指标分类", available_categories, key="downstream_category")
+    metric_options = selectable.loc[selectable["category"] == category, "metric"].tolist()
+    metric_name = selection[1].selectbox("指标", metric_options, key=f"downstream_metric_{category}")
+    formula, note = _lookup_downstream_meta(downstream_meta, metric_name)
+    view = st.radio("分析视图", ["季节性", "历史走势", "同类对比"], horizontal=True, key="downstream_view")
+    if view == "同类对比":
+        compare_frame = downstream_df[metric_options].dropna(how="all").tail(180)
         if not compare_frame.empty and len(compare_frame) > 1:
             normalized = compare_frame.divide(compare_frame.iloc[0]).multiply(100)
             fig = px.line(normalized, title=f"{category} 近180日相对路径（起点=100）", template=PLOT_TEMPLATE)
             _apply_plot_style(fig, f"{category} 近180日相对路径（起点=100）")
             st.plotly_chart(fig, use_container_width=True, key=f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}")
+        else:
+            st.info("同类对比至少需要两个有效观察日。")
+    else:
+        metric_series = downstream_df[metric_name].loc[:cutoff].dropna()
+        render_series_view(metric_series, metric_name, "元/吨", workbook, cutoff, formula, view,
+                           scope="downstream", history_default=0)
+    with st.expander("指标口径与计算公式"):
+        _render_formula_box(formula, note)
+    with st.expander("全部下游指标快照"):
+        st.dataframe(pd.DataFrame(snapshot_rows), use_container_width=True, hide_index=True)
 
 
 def _render_data_preview(
@@ -2122,7 +2132,7 @@ def run_dashboard_app() -> None:
         _render_data_preview(sources, portfolios, downstream_meta, basis_meta, basis_formula_df)
         return
     if page == "下游指标":
-        _render_downstream_board(sources["downstream"], downstream_meta)
+        _render_downstream_board(sources["downstream"], downstream_meta, workbook, latest_reference_date(sources))
         return
 
     merged_for_formula = (

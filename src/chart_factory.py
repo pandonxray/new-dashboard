@@ -15,6 +15,8 @@ from .static_export import configure_static_export_browser
 
 
 CURRENT_INK = "#075585"
+SEASON_CURRENT_INK = "#BD3042"
+SEASON_YEAR_INKS = ("#427EAD", "#338673", "#987028", "#8065A0", "#55899A", "#89674E", "#637C4A", "#69738D")
 HISTORY_INKS = ("#6289a3", "#799db2", "#8fabbc", "#a0b8c5", "#b0c4cf", "#bacbd4", "#c3d1d9")
 HISTORY_DASHES = ("solid", "dash", "solid", "dash", "dot", "dashdot", "dot")
 SEASONAL_MEAN_COLOR = "#768895"
@@ -23,12 +25,15 @@ SEASONAL_IQR_COLOR = "rgba(108, 147, 171, 0.09)"
 
 
 def comparison_line(lag: int, current: bool, seasonal: bool = False) -> dict:
+    if seasonal:
+        if current:
+            return dict(color=SEASON_CURRENT_INK, width=4, dash="solid")
+        index = max(lag - 1, 0)
+        return dict(color=SEASON_YEAR_INKS[index % len(SEASON_YEAR_INKS)], width=1.7,
+                    dash=("solid", "dash", "dot")[index // len(SEASON_YEAR_INKS) % 3])
     if current:
         return dict(color=CURRENT_INK, width=4, dash="solid")
-    if seasonal:
-        step = min(max(lag - 1, 0), len(HISTORY_INKS) - 1)
-    else:
-        step = min(int(np.searchsorted([2, 5, 10, 21, 45, 100], lag)), len(HISTORY_INKS) - 1)
+    step = min(int(np.searchsorted([2, 5, 10, 21, 45, 100], lag)), len(HISTORY_INKS) - 1)
     return dict(color=HISTORY_INKS[step], width=1.65, dash=HISTORY_DASHES[step])
 
 
@@ -71,6 +76,12 @@ def label_curve_ends(fig: go.Figure, ends: list[CurveEnd], low: float, high: flo
             for end in ends if end.group
         ]
         fig.update_layout(meta=metadata)
+        current_end = next((end for end in ends if end.group and end.primary), None)
+        if current_end:
+            asof_x = current_end.x.isoformat() if isinstance(current_end.x, pd.Timestamp) else current_end.x
+            fig.add_shape(name="season_asof", type="line", xref="x", yref="paper",
+                          x0=asof_x, x1=asof_x, y0=0, y1=1, layer="below",
+                          line=dict(color="rgba(189,48,66,0.32)", width=1, dash="dot"))
     margin = fig.layout.margin
     plot_height = fig.layout.height - margin.t - margin.b
     pad = (high - low) * 0.08 if high > low else max(abs(low) * 0.02, 1)
@@ -316,7 +327,7 @@ def build_seasonal_chart(
                 y=[float(clean.iloc[-1])],
                 mode="markers",
                 name="最新点",
-                legendgroup=str(current_year), marker=dict(color=CURRENT_INK, size=13, line=dict(color="white", width=2)),
+                legendgroup=str(current_year), marker=dict(color=SEASON_CURRENT_INK, size=13, line=dict(color="white", width=2)),
                 showlegend=False,
                 customdata=[latest_date.date().isoformat()],
                 hovertemplate="日期 %{customdata}<br>最新值: %{y:,.2f}<extra></extra>",

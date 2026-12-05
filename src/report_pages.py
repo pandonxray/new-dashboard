@@ -84,15 +84,15 @@ def _relative_month_tenor(offset: int, reference_date: pd.Timestamp | None = Non
     return f"{month:02d}"
 
 
-def _resolve_dynamic_tenor(rule: dict[str, Any] | None) -> tuple[str, str]:
+def _resolve_dynamic_tenor(rule: dict[str, Any] | None, reference_date=None) -> tuple[str, str]:
     rule = rule or {}
     offset = int(rule.get("offset", 0))
     selected_offset = offset
-    tenor = _relative_month_tenor(offset)
+    tenor = _relative_month_tenor(offset, reference_date)
     avoid = {_normalize_tenor(item) for item in rule.get("avoid", [])}
     if tenor in avoid:
         selected_offset = int(rule.get("fallback_offset", offset + 1))
-        tenor = _relative_month_tenor(selected_offset)
+        tenor = _relative_month_tenor(selected_offset, reference_date)
     label = "M" if selected_offset == 0 else f"M+{selected_offset}"
     return tenor, label
 
@@ -120,7 +120,37 @@ def _find_tenor_column(prefix: str, tenor: str, columns: pd.Index) -> str | None
     return None
 
 
-def _resolve_leg_series(leg: dict[str, Any], frames: dict[str, pd.DataFrame]) -> tuple[str, pd.Series, dict[str, str]]:
+def _seasonal_anchor(spec: dict, frames: dict, mode: str) -> pd.Timestamp | None:
+    if mode == "当前自然月":
+        return pd.Timestamp.today().normalize()
+    dates = []
+    legs = [spec] if spec.get("dynamic_tenor") else [spec["left"], spec["right"]]
+    for leg in legs:
+        frame = frames.get(leg.get("source"), pd.DataFrame())
+        if frame.empty:
+            return None
+        if leg.get("candidate_templates"):
+            # Resolve the first quoted family, consistent with candidate preference.
+            for template in leg["candidate_templates"]:
+                cols = [template.format(tenor=f"{m:02d}") for m in range(1, 13)]
+                data = frame.reindex(columns=cols).dropna(how="all")
+                if not data.empty:
+                    break
+        elif leg.get("family"):
+            tenors = range(1, 13) if "tenor_offset" in leg else [leg["tenor"]]
+            cols = [_find_tenor_column(leg["family"], _normalize_tenor(m), frame.columns) for m in tenors]
+            data = frame[[c for c in cols if c is not None]].dropna(how="all")
+        else:
+            _, data = _resolve_series(leg, frames)
+            data = data.dropna()
+        dates.append(data.index)
+    common = dates[0]
+    for index in dates[1:]:
+        common = common.intersection(index)
+    return pd.Timestamp(common.max()) if len(common) else None
+
+
+def _resolve_leg_series(leg: dict[str, Any], frames: dict[str, pd.DataFrame], reference_date=None) -> tuple[str, pd.Series, dict[str, str]]:
     frame = frames.get(str(leg.get("source", "")), pd.DataFrame())
     if frame is None or frame.empty:
         return "", pd.Series(dtype=float), {}
@@ -128,7 +158,7 @@ def _resolve_leg_series(leg: dict[str, Any], frames: dict[str, pd.DataFrame]) ->
         tenor = _normalize_tenor(leg.get("tenor", ""))
         month_label = ""
         if "tenor_offset" in leg:
-            tenor = _relative_month_tenor(int(leg.get("tenor_offset", 0)))
+            tenor = _relative_month_tenor(int(leg.get("tenor_offset", 0)), reference_date)
             month_label = "M" if int(leg.get("tenor_offset", 0)) == 0 else f"M+{int(leg.get('tenor_offset', 0))}"
         column = _find_tenor_column(str(leg.get("family", "")), tenor, frame.columns)
         if column and column in frame.columns:
@@ -144,9 +174,9 @@ def _resolve_leg_series(leg: dict[str, Any], frames: dict[str, pd.DataFrame]) ->
     return "", pd.Series(dtype=float), {}
 
 
-def _build_derived_spread(spec: dict[str, Any], frames: dict[str, pd.DataFrame]) -> tuple[str, pd.Series, str]:
-    left_name, left, left_meta = _resolve_leg_series(spec.get("left", {}), frames)
-    right_name, right, right_meta = _resolve_leg_series(spec.get("right", {}), frames)
+def _build_derived_spread(spec: dict[str, Any], frames: dict[str, pd.DataFrame], reference_date=None) -> tuple[str, pd.Series, str]:
+    left_name, left, left_meta = _resolve_leg_series(spec.get("left", {}), frames, reference_date)
+    right_name, right, right_meta = _resolve_leg_series(spec.get("right", {}), frames, reference_date)
     if left.empty or right.empty:
         return "", pd.Series(dtype=float), ""
     left_aligned, right_aligned = left.align(right, join="outer")
@@ -165,11 +195,11 @@ def _build_derived_spread(spec: dict[str, Any], frames: dict[str, pd.DataFrame])
     return title, series, default_name
 
 
-def _prepare_seasonal_spec(spec: dict[str, Any]) -> tuple[dict[str, Any], str]:
+def _prepare_seasonal_spec(spec: dict[str, Any], reference_date=None) -> tuple[dict[str, Any], str]:
     prepared = dict(spec)
     title = str(prepared.get("title", "seasonal"))
     if prepared.get("dynamic_tenor"):
-        tenor, month_label = _resolve_dynamic_tenor(prepared.get("dynamic_tenor"))
+        tenor, month_label = _resolve_dynamic_tenor(prepared.get("dynamic_tenor"), reference_date)
         if prepared.get("candidate_templates"):
             prepared["candidates"] = [str(template).format(tenor=tenor) for template in prepared.get("candidate_templates", [])]
         title = _format_title(str(prepared.get("title_template", title)), tenor=tenor, month_label=month_label)
@@ -416,15 +446,20 @@ def _chart_from_spec(
     title = str(spec.get("title", chart_id))
     source = str(spec.get("source", ""))
     frame = frames.get(source, pd.DataFrame())
+    anchor_date = None
+    if spec.get("dynamic_tenor") or any("tenor_offset" in spec.get(leg, {}) for leg in ("left", "right")):
+        anchor_date = _seasonal_anchor(spec, frames, structure_anchor)
+        if anchor_date is None:
+            return build_seasonal_chart(pd.Series(dtype=float), title=title, chart_id=chart_id, aspect=aspect)
     if chart_type == "seasonal":
-        prepared, seasonal_title = _prepare_seasonal_spec(spec)
+        prepared, seasonal_title = _prepare_seasonal_spec(spec, anchor_date)
         source_name, series = _resolve_series(prepared, frames)
         artifact = build_seasonal_chart(series, title=seasonal_title, chart_id=chart_id, aspect=aspect)
         artifact.source_series = source_name
         artifact = _attach_metric_metadata(artifact, source, source_name or chart_id, seasonal_title, source_name or chart_id, frame=frame)
         return _attach_freshness_diagnostics(artifact, [(source, source_name or chart_id, series)], frames)
     if chart_type == "seasonal_spread":
-        spread_title, series, source_name = _build_derived_spread(spec, frames)
+        spread_title, series, source_name = _build_derived_spread(spec, frames, anchor_date)
         title = spread_title or title
         artifact = build_seasonal_chart(series, title=title, chart_id=chart_id, aspect=aspect)
         artifact.source_series = source_name
@@ -433,7 +468,7 @@ def _chart_from_spec(
         leg_inputs: list[tuple[str, str, pd.Series]] = []
         for leg_key in ("left", "right"):
             leg = spec.get(leg_key, {})
-            leg_name, leg_series, _ = _resolve_leg_series(leg, frames)
+            leg_name, leg_series, _ = _resolve_leg_series(leg, frames, anchor_date)
             leg_inputs.append((str(leg.get("source", "derived")), leg_name or f"{chart_id}_{leg_key}", leg_series))
         return _attach_freshness_diagnostics(artifact, leg_inputs, frames)
     if chart_type == "curve_snapshot":
@@ -614,19 +649,99 @@ def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.I
     return ImageFont.load_default()
 
 
-def _truncate_text(text: str, limit: int = 34) -> str:
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+def _section_tile_boxes(count: int, width: int, height: int) -> list[tuple[int, int, int, int]]:
+    left, top, right, bottom, gap = 24, 82, width - 24, height - 20, 12
+    if count == 3:
+        split = left + round((right - left - gap) * 0.54)
+        middle = top + (bottom - top - gap) // 2
+        return [(left, top, split, bottom), (split + gap, top, right, middle),
+                (split + gap, middle + gap, right, bottom)]
+    columns = min(count, 2)
+    rows = math.ceil(count / columns)
+    boxes = []
+    for index in range(count):
+        row, col = divmod(index, columns)
+        x0 = left + (right - left + gap) * col // columns
+        y0 = top + (bottom - top + gap) * row // rows
+        x1 = left + (right - left + gap) * (col + 1) // columns - gap
+        y1 = top + (bottom - top + gap) * (row + 1) // rows - gap
+        boxes.append((x0, y0, x1, y1))
+    return boxes
 
 
-def _paste_fit(canvas: Image.Image, image: Image.Image, box: tuple[int, int, int, int]) -> None:
-    left, top, right, bottom = box
-    max_width = max(right - left, 1)
-    max_height = max(bottom - top, 1)
-    fitted = image.convert("RGB").copy()
-    fitted.thumbnail((max_width, max_height), Image.Resampling.LANCZOS)
-    x = left + (max_width - fitted.width) // 2
-    y = top + (max_height - fitted.height) // 2
-    canvas.paste(fitted, (x, y))
+def _section_tile_figure(artifact: ChartArtifact, width: int, height: int):
+    # Reflow the original traces at the tile's native size. Zooming a rendered slide
+    # would also shrink every tick, endpoint and legend entry.
+    fig = type(artifact.fig)(artifact.fig)
+    compact = height < 350
+    annotations = list(fig.layout.annotations or ())
+    quality_note = str(artifact.meta.get("quality_warning") or "")
+    if quality_note:
+        annotations = [a for a in annotations if not (
+            a.xref == "paper" and a.yref == "paper" and isinstance(a.y, (float, int)) and a.y < 0
+            and a.font.color == "#8b5c27"
+        )]
+    if compact:
+        annotations = [a for a in annotations if not str(a.text).startswith(("最高 ", "最低 "))]
+    fig.layout.annotations = annotations
+    ends = [a for a in fig.layout.annotations if a.showarrow and "<br><b>" in str(a.text)]
+    top, bottom = (13, 62) if compact else (17, 58)
+    right = (132 if compact else 110) if ends else 16
+    fig.update_layout(
+        width=width, height=height, title_text="",
+        margin=dict(l=56, r=right, t=top, b=bottom, autoexpand=False),
+        font=dict(size=12, color="#334859"), paper_bgcolor="white",
+        legend=dict(orientation="h", x=0, xanchor="left", y=0.01, yanchor="bottom",
+                    yref="container", font=dict(size=11), itemwidth=30, bgcolor="white"),
+    )
+    fig.update_xaxes(tickfont_size=11, title_text="", automargin=False)
+    fig.update_yaxes(tickfont_size=11, title_font_size=12, title_standoff=4, automargin=False)
+    axis = fig.layout.xaxis
+    month_ticks = list(axis.categoryarray or axis.ticktext or ())
+    if month_ticks and all(str(t)[-2:].isdigit() for t in month_ticks):
+        if len({str(t)[:-2] for t in month_ticks}) == 1 or all("<br>" in str(t) for t in month_ticks):
+            positions = month_ticks if axis.type == "category" else list(axis.tickvals)
+            fig.update_xaxes(tickmode="array", tickvals=positions,
+                             ticktext=[str(t)[-2:] + "月" for t in month_ticks],
+                             range=[-0.4, len(month_ticks) - 0.6], tickangle=0)
+    elif axis.dtick == "M1":
+        fig.update_xaxes(dtick="M2" if compact else "M1", tickformat="%m月")
+    for trace in fig.data:
+        name = str(trace.name or "")
+        first, sep, rest = name.partition(" ")
+        if sep and len(first.split("/")) == 3 and first[:4].isdigit():
+            trace.name = rest
+
+    if ends and fig.layout.yaxis.range:
+        low, high = map(float, fig.layout.yaxis.range)
+        if max(abs(low), abs(high)) >= 1000 and high - low >= 10:
+            fig.update_yaxes(tickformat=",.0f")
+        if high > low:
+            plot_height = max(1, height - top - bottom)
+            ends.sort(key=lambda a: float(a.y), reverse=True)
+            anchors = [(high - float(a.y)) / (high - low) * plot_height for a in ends]
+            padding = 10 if compact else 19
+            gap = min(20 if compact else 38, max(0, plot_height - 2 * padding) / max(1, len(ends) - 1))
+            centers = []
+            for anchor in anchors:
+                centers.append(max(anchor, centers[-1] + gap if centers else padding))
+            centers[-1] = min(centers[-1], plot_height - padding)
+            for i in reversed(range(len(centers) - 1)):
+                centers[i] = min(centers[i], centers[i + 1] - gap)
+            for a, anchor, center in zip(ends, anchors, centers):
+                if compact:
+                    a.text = str(a.text).replace("最新 · ", "").replace("<br>", " · ")
+                a.update(ay=round(center - anchor), ax=7, borderpad=2,
+                         font_size=11 if compact else a.font.size or 11)
+    return fig
+
+
+def _fit_sheet_text(draw, text: str, font, max_width: int) -> str:
+    if draw.textlength(text, font=font) <= max_width:
+        return text
+    while text and draw.textlength(text + "…", font=font) > max_width:
+        text = text[:-1]
+    return text + "…"
 
 
 def _build_section_contact_sheet(
@@ -635,44 +750,68 @@ def _build_section_contact_sheet(
     description: str,
     aspect: str,
 ) -> Image.Image:
-    base_width, base_height = ASPECT_SIZES.get(aspect, ASPECT_SIZES["PPT 16:9"])
+    width, height = ASPECT_SIZES.get(aspect, ASPECT_SIZES["PPT 16:9"])
     scale = 2
-    width, height = base_width * scale, base_height * scale
-    canvas = Image.new("RGB", (width, height), "#ffffff")
+    canvas = Image.new("RGB", (width * scale, height * scale), "#f2f5f7")
     draw = ImageDraw.Draw(canvas)
-    title_font = _font(42, bold=True)
-    label_font = _font(22, bold=True)
+    ready = [item for item in artifacts if item.status == "ready" and item.fig.data]
+    if not ready:
+        raise ValueError("本板块没有有效图表")
+    heading = _font(26 * scale, bold=True)
+    label = _font(17 * scale, bold=True)
+    detail = _font(12 * scale)
+    draw.text((24 * scale, 9 * scale), section_title, font=heading, fill="#173548")
+    references = {str(item.meta["freshness_reference_date"]) for item in ready if item.meta.get("freshness_reference_date")}
+    if len(references) == 1:
+        draw.text(((width - 25) * scale, 26 * scale), f"研究截至 {references.pop()}", anchor="rm",
+                  font=detail, fill="#526878")
+    if description:
+        draw.text((25 * scale, 51 * scale), _fit_sheet_text(draw, description, detail, (width - 48) * scale),
+                  font=detail, fill="#536978")
 
-    margin = 56
-    header_h = 104
-    gap = 26
-    footer_h = 28
-    count = max(len(artifacts), 1)
-    columns = 2 if count in (2, 4) else 3 if count == 3 else min(count, 2)
-    rows = math.ceil(count / columns)
-    grid_w = width - margin * 2
-    grid_h = height - header_h - footer_h - margin
-    tile_w = int((grid_w - gap * (columns - 1)) / columns)
-    tile_h = int((grid_h - gap * (rows - 1)) / rows)
-
-    draw.text((margin, 34), section_title, fill="#243447", font=title_font)
-
-    for idx, artifact in enumerate(artifacts):
-        row, col = divmod(idx, columns)
-        x0 = margin + col * (tile_w + gap)
-        y0 = header_h + row * (tile_h + gap)
-        x1 = x0 + tile_w
-        y1 = y0 + tile_h
-        draw.rounded_rectangle((x0, y0, x1, y1), radius=18, fill="#ffffff", outline="#e8e8e8", width=1)
-        label = _truncate_text(artifact.title, 36)
-        draw.text((x0 + 18, y0 + 14), label, fill="#243447", font=label_font)
+    for artifact, (left, top, right, bottom) in zip(ready, _section_tile_boxes(len(ready), width, height)):
+        draw.rectangle((left * scale, top * scale, right * scale, bottom * scale), fill="white")
+        inner_width = right - left - 20
+        draw.text(((left + 11) * scale, (top + 7) * scale),
+                  _fit_sheet_text(draw, artifact.title, label, inner_width * scale), font=label, fill="#193b50")
+        meta = artifact.meta or {}
+        details = [str(meta[key]) for key in ("source_label", "unit") if meta.get(key)]
+        if meta.get("latest_date"):
+            details.append(f"报价截至 {meta['latest_date']}")
+        for key, label_text, number_format in (("d5", "5D", "+,.1f"), ("pct_3y", "3Y分位", ".1f")):
+            value = meta.get(key)
+            if value is not None and pd.notna(value):
+                statistic = f"{label_text} {value:{number_format}}" + ("%" if key == "pct_3y" else "")
+                if draw.textlength("  ·  ".join([*details, statistic]), font=detail) <= inner_width * scale:
+                    details.append(statistic)
+        caption = "  ·  ".join(details)
+        if caption:
+            draw.text(((left + 11) * scale, (top + 32) * scale),
+                      _fit_sheet_text(draw, caption, detail, inner_width * scale), font=detail, fill="#526878")
+        chart_top = top + (54 if caption else 38)
+        chart_bottom = bottom - 6
+        quality = str(meta.get("quality_warning") or "")
+        if quality:
+            # Keep the complete qualification visible, including Chinese text with no spaces.
+            lines, line = [], ""
+            for char in quality:
+                if line and draw.textlength(line + char, font=detail) > inner_width * scale:
+                    lines.append(line)
+                    line = ""
+                line += char
+            if line:
+                lines.append(line)
+            chart_bottom -= 16 * len(lines)
+            for i, line in enumerate(lines):
+                draw.text(((left + 11) * scale, (chart_bottom + 16 * i) * scale),
+                          line, font=detail, fill="#805427")
+        fig = _section_tile_figure(artifact, inner_width, chart_bottom - chart_top)
         try:
-            png_bytes = _figure_to_png_bytes(artifact.fig, aspect=aspect, scale=2)
-            image = Image.open(io.BytesIO(png_bytes))
-            _paste_fit(canvas, image, (x0 + 16, y0 + 56, x1 - 16, y1 - 14))
+            png_bytes = _figure_to_png_bytes(fig, aspect=aspect, scale=scale)
+            with Image.open(io.BytesIO(png_bytes)) as image:
+                canvas.paste(image.convert("RGB"), ((left + 10) * scale, chart_top * scale))
         except Exception as exc:
             raise RuntimeError(f"{artifact.title} 静态图片渲染失败：{exc}") from exc
-
     return canvas
 
 
@@ -873,7 +1012,7 @@ def _render_controls(page_type: str, workbook_path: str, on_refresh) -> tuple[st
         aspect = st.selectbox("图表比例", list(ASPECT_SIZES), key=f"{page_type}_aspect")
     with col3:
         structure_anchor = st.selectbox(
-            "结构月份锚点",
+            "结构与动态合约月份锚点",
             ["数据最新日期", "当前自然月"],
             key=f"{page_type}_structure_anchor",
         )

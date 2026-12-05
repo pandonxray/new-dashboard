@@ -65,6 +65,15 @@ def test_seasonal_hover_shows_the_full_actual_date_and_value():
     assert "2025-07-31" in tags[110.0] and "110.00" in tags[110.0]
 
 
+def test_interpolated_seasonal_points_are_distinguished_from_quotes():
+    dates = pd.to_datetime(["2026-11-27", "2026-11-30"])
+    chart = build_seasonal_chart(pd.Series([-90.0, -30.0], index=dates), title="基差")
+    trace = next(t for t in chart.fig.data if t.name == "2026")
+    between = trace.customdata.index("2026-11-29")
+    assert trace.y[between] == pytest.approx(-50.0)
+    assert "插值" in trace.text[between] and trace.text[between + 1] == "实际报价"
+
+
 def test_export_separates_valid_missing_and_failed_charts(tmp_path, monkeypatch):
     monkeypatch.setattr("src.chart_factory.configure_static_export_browser", lambda: None)
     calls = []

@@ -22,7 +22,7 @@ state_metrics:
   - id: mopj
     label: MOPJ
     source: manual
-    candidates: [MOPJ01, NAP01, MB01]
+    candidates: [MOPJ01, NAP01]
   - id: brent
     label: Brent
     source: manual
@@ -119,7 +119,7 @@ charts:
     type: seasonal
     title: MOPJ季节性
     source: manual
-    candidates: [MOPJ01, NAP01, MB01]
+    candidates: [MOPJ01, NAP01]
   brent_seasonal:
     type: seasonal
     title: Brent季节性
@@ -371,7 +371,7 @@ charts:
     type: seasonal
     title: 山东丙烯基差 M季节性
     title_template: "山东丙烯基差 {month_label}（现货-PL{tenor}）季节性"
-    source: basis
+    source: basis_formula
     dynamic_tenor:
       offset: 0
     candidate_templates: ["PL_basis_shandong_{tenor}"]
@@ -379,7 +379,7 @@ charts:
     type: seasonal
     title: 山东丙烯基差 M+1季节性
     title_template: "山东丙烯基差 {month_label}（现货-PL{tenor}）季节性"
-    source: basis
+    source: basis_formula
     dynamic_tenor:
       offset: 1
     candidate_templates: ["PL_basis_shandong_{tenor}"]
@@ -387,7 +387,7 @@ charts:
     type: seasonal
     title: 山东丙烯基差 M+2季节性
     title_template: "山东丙烯基差 {month_label}（现货-PL{tenor}）季节性"
-    source: basis
+    source: basis_formula
     dynamic_tenor:
       offset: 2
     candidate_templates: ["PL_basis_shandong_{tenor}"]

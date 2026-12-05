@@ -82,29 +82,39 @@ def load_timeseries_from_excel(
     df = df.replace(r"^\s*$", pd.NA, regex=True)
     df = df.replace(list(MISSING_MARKERS), pd.NA)
 
-    df.columns = _make_unique_columns(_flatten_columns(df.columns, column_name_row))
+    column_names = _make_unique_columns(_flatten_columns(df.columns, column_name_row))
+    column_notes: dict[str, str] = {}
+    if isinstance(df.columns, pd.MultiIndex) and df.columns.nlevels >= 4:
+        for name, header in zip(column_names, df.columns):
+            note = str(header[3]).strip()
+            if note and not note.startswith("Unnamed:") and note.upper() not in MISSING_MARKERS:
+                column_notes[name] = note
+    df.columns = column_names
     df = df.loc[:, [bool(str(col).strip()) for col in df.columns]]
 
     date_candidates = [col for col in df.columns if _base_column_name(str(col)) == date_column]
     if not date_candidates:
         raise ValueError(f"Missing date column: {date_column}")
 
-    primary_date_col = date_candidates[0]
-    date_values = _coerce_excel_dates(df[primary_date_col])
+    # Repeated date headers delimit independent horizontal exports. Their
+    # calendars, history lengths and extra metadata rows need not match.
+    date_positions = [df.columns.get_loc(col) for col in date_candidates]
+    blocks: list[pd.DataFrame] = []
+    for index, date_col in enumerate(date_candidates):
+        start = 0 if index == 0 else date_positions[index]
+        end = date_positions[index + 1] if index + 1 < len(date_positions) else len(df.columns)
+        block = df.iloc[:, start:end].copy()
+        date_values = _coerce_excel_dates(block[date_col])
+        drop_cols = [
+            col for col in block.columns
+            if col == date_col or _looks_like_duplicate_date_column(block[col], date_values)
+        ]
+        block = block.drop(columns=drop_cols).loc[date_values.notna()].copy()
+        block.index = pd.DatetimeIndex(date_values.loc[date_values.notna()])
+        block = block.loc[~block.index.duplicated(keep="first")]
+        blocks.append(block)
 
-    drop_cols: list[str] = []
-    for col in df.columns:
-        if col == primary_date_col:
-            continue
-        if _base_column_name(str(col)) == date_column or _looks_like_duplicate_date_column(df[col], date_values):
-            drop_cols.append(col)
-
-    if drop_cols:
-        df = df.drop(columns=drop_cols)
-
-    df[primary_date_col] = date_values
-    df = df.dropna(subset=[primary_date_col]).drop_duplicates(subset=[primary_date_col])
-    df = df.set_index(primary_date_col).sort_index()
+    df = pd.concat(blocks, axis=1, sort=True).sort_index()
     df.index.name = date_column
 
     numeric_cols = [c for c in df.columns if c]
@@ -112,6 +122,7 @@ def load_timeseries_from_excel(
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
     df = df.dropna(axis=1, how="all")
+    df.attrs["column_notes"] = {name: note for name, note in column_notes.items() if name in df.columns}
 
     logger.info("Loaded timeseries data with %s rows and %s columns", len(df), len(df.columns))
     return df

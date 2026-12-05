@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import sys
 import tempfile
@@ -24,8 +25,7 @@ if not hasattr(np, "unicode_"):
 _PLOTLY_KEY_COUNTER = count()
 
 try:
-    from .basis_engine import build_basis_tables
-    from .data_loader import load_timeseries_from_excel
+    from .dashboard_data import load_dashboard_data
     from .data_freshness import diagnose_metric_freshness, format_freshness_warning, latest_reference_date
     from .driver_engine import (
         build_driver_diagnostics,
@@ -35,17 +35,16 @@ try:
         run_driver_scenarios,
     )
     from .excel_refresh import refresh_excel_workbook
-    from .industry_engine import POWDER_REGION_METRICS, build_propylene_profit_dashboard
+    from .industry_engine import POWDER_REGION_METRICS
     from .metric_metadata import resolve_metric_metadata
-    from .portfolio_engine import build_portfolios
+    from .portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_strategies
     from .chart_factory import build_seasonal_chart, build_spread_structure_chart
     from .report_pages import render_report_page
     from .risk_engine import build_risk_report, percentile_of_value, var_es_over_window, zscore_of_value
     from .seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
     from .utils import load_yaml, setup_logging
 except ImportError:
-    from src.basis_engine import build_basis_tables
-    from src.data_loader import load_timeseries_from_excel
+    from src.dashboard_data import load_dashboard_data
     from src.data_freshness import diagnose_metric_freshness, format_freshness_warning, latest_reference_date
     from src.driver_engine import (
         build_driver_diagnostics,
@@ -55,9 +54,9 @@ except ImportError:
         run_driver_scenarios,
     )
     from src.excel_refresh import refresh_excel_workbook
-    from src.industry_engine import POWDER_REGION_METRICS, build_propylene_profit_dashboard
+    from src.industry_engine import POWDER_REGION_METRICS
     from src.metric_metadata import resolve_metric_metadata
-    from src.portfolio_engine import build_portfolios
+    from src.portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_strategies
     from src.chart_factory import build_seasonal_chart, build_spread_structure_chart
     from src.report_pages import render_report_page
     from src.risk_engine import build_risk_report, percentile_of_value, var_es_over_window, zscore_of_value
@@ -502,84 +501,12 @@ def _save_uploaded_excel(uploaded_file) -> str:
 
 
 @st.cache_data(show_spinner=False)
-def load_all_data(
-    workbook_path: str,
-) -> tuple[dict[str, pd.DataFrame], pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    excel_cfg = APP_CONFIG["excel"]
-    workbook = Path(workbook_path)
-
-    wind_df = load_timeseries_from_excel(
-        workbook,
-        excel_cfg["data_sheet"],
-        excel_cfg["date_column"],
-        excel_cfg.get("header_rows", 0),
-        excel_cfg.get("column_name_row", 0),
+def load_all_data(workbook_path: str, workbook_mtime_ns: int):
+    bundle = load_dashboard_data(workbook_path, APP_CONFIG, BASE_DIR)
+    return (
+        bundle.sources, bundle.portfolios, bundle.strategy_df, bundle.downstream_meta,
+        bundle.basis_meta, bundle.basis_formula_df,
     )
-    manual_df = load_timeseries_from_excel(
-        workbook,
-        excel_cfg["manual_sheet"],
-        excel_cfg.get("manual_date_column", "price_date"),
-        excel_cfg.get("manual_header_rows", 0),
-        excel_cfg.get("manual_column_name_row", 0),
-    )
-    spot_df = load_timeseries_from_excel(
-        workbook,
-        excel_cfg["spot_sheet"],
-        excel_cfg.get("spot_date_column", "指标名称"),
-        excel_cfg.get("spot_header_rows", [0, 1, 2, 3]),
-        excel_cfg.get("spot_column_name_row", 1),
-    )
-    wind_continue_df = load_timeseries_from_excel(
-        workbook,
-        excel_cfg.get("wind_continue_sheet", "wind_continue"),
-        excel_cfg["date_column"],
-        excel_cfg.get("header_rows", 0),
-        excel_cfg.get("column_name_row", 0),
-    )
-
-    downstream_df, downstream_meta = build_propylene_profit_dashboard(spot_df)
-    basis_formula_df, basis_display_df, basis_meta = build_basis_tables(
-        wind_df,
-        wind_continue_df,
-        manual_df,
-        spot_df,
-        fx_column=excel_cfg.get("fx_column", "USDCHY"),
-    )
-    base_formula_cols = set(wind_df.columns) | set(wind_continue_df.columns) | set(manual_df.columns) | set(spot_df.columns)
-    basis_helper_df = basis_formula_df.drop(columns=[col for col in basis_formula_df.columns if col in base_formula_cols], errors="ignore")
-    merged_for_formula = (
-        wind_df.join(wind_continue_df, how="outer")
-        .join(manual_df, how="outer")
-        .join(spot_df, how="outer")
-        .join(basis_helper_df, how="outer")
-        .sort_index()
-    )
-
-    strategy_cfg = load_yaml(BASE_DIR / "config" / "strategy.yaml")
-    strategy_df = pd.DataFrame(strategy_cfg.get("strategies", []))
-    if not strategy_df.empty:
-        strategy_df = strategy_df.rename(
-            columns={
-                "name": "StrategyName",
-                "formula": "Formula",
-                "enabled": "Enabled",
-                "category": "Category",
-                "notes": "Notes",
-            }
-        )
-        portfolios = build_portfolios(merged_for_formula, strategy_df)
-    else:
-        portfolios = pd.DataFrame(index=merged_for_formula.index)
-
-    sources = {
-        "wind": wind_df,
-        "wind_continue": wind_continue_df,
-        "manual": manual_df,
-        "spot": spot_df,
-        "basis": basis_display_df,
-        "downstream": downstream_df,
-    }
-    return sources, portfolios, strategy_df, downstream_meta, basis_meta, basis_formula_df
 
 
 def _format_metric(value: float | str, style: str = "number") -> str:
@@ -917,6 +844,11 @@ def _grouped_strategy_selectbox(strategy_df: pd.DataFrame, key_prefix: str) -> s
         category = str(row.get("Category", "Other") or "Other")
         grouped.setdefault(category, []).append(str(row["StrategyName"]))
     category = st.sidebar.selectbox("预设组合分类", sorted(grouped), key=f"{key_prefix}_category")
+    if category == POLYMER_MOPJ_CATEGORY:
+        return st.sidebar.selectbox(
+            "交割月份", sorted(grouped[category]),
+            format_func=lambda name: f"{name[-2:]} 月", key="polymer_month",
+        )
     return st.sidebar.selectbox("预设组合", sorted(grouped[category]), key=f"{key_prefix}_name")
 
 
@@ -963,20 +895,23 @@ def _apply_date_filter(frame: pd.DataFrame, required_cols: list[str], key_prefix
     if mode == "自定义区间":
         start_default = clean_index.min().date()
         end_default = clean_index.max().date()
-        start_date, end_date = st.sidebar.date_input(
+        dates = st.sidebar.date_input(
             "选择日期区间",
             value=(start_default, end_default),
             min_value=start_default,
             max_value=end_default,
             key=f"{key_prefix}_date_input",
         )
+        if len(dates) != 2:
+            return frame.iloc[0:0], mode
+        start_date, end_date = dates
         filtered = frame.loc[(frame.index >= pd.Timestamp(start_date)) & (frame.index <= pd.Timestamp(end_date))]
         return filtered, mode
     return frame, mode
 
 
 def _sidebar_excel_path() -> str:
-    default_path = APP_CONFIG["excel"]["workbook_path"]
+    default_path = os.getenv("DASHBOARD_WORKBOOK_PATH") or APP_CONFIG["excel"]["workbook_path"]
     st.sidebar.markdown("### Excel 数据源")
     source_mode = st.sidebar.radio("选择方式", ["本地路径", "拖拽/上传Excel"], key="excel_source_mode")
     if source_mode == "本地路径":
@@ -2052,8 +1987,13 @@ def _render_preset_structure_section(
         return
 
     category = str(driver_strategy_row.get("Category", "") or "")
+    if category == POLYMER_MOPJ_CATEGORY and st.session_state.get("preset_range_mode") == "自定义区间":
+        dates = st.session_state.get("preset_date_input", ())
+        if len(dates) != 2:
+            return
+        portfolios = portfolios.loc[pd.Timestamp(dates[0]):pd.Timestamp(dates[1])]
     structure_frame, monthly_columns, tenors = _build_preset_structure_frame(portfolios, strategy_df, category)
-    if structure_frame.empty:
+    if structure_frame.dropna(how="all").empty:
         return
 
     display_category = _strategy_category_label(category)
@@ -2084,7 +2024,7 @@ def _render_preset_structure_section(
         tenor_mode="calendar_month" if anchor_choice == "当前自然月" else "data_latest_month",
         tenor_count=12,
     )
-    artifact.fig.update_yaxes(title_text="数值")
+    artifact.fig.update_yaxes(title_text="元/吨" if category == POLYMER_MOPJ_CATEGORY else "数值")
     st.plotly_chart(artifact.fig, use_container_width=True, key=f"plotly_chart_{next(_PLOTLY_KEY_COUNTER)}")
     _render_structure_metric_cards(artifact)
 
@@ -2214,14 +2154,14 @@ def _infer_source_from_formula(sources: dict[str, pd.DataFrame], formula: str) -
 
 
 def _build_analysis_target(
+    mode: str,
+    preset_name: str,
     sources: dict[str, pd.DataFrame],
     portfolios: pd.DataFrame,
     strategy_df: pd.DataFrame,
     downstream_meta: pd.DataFrame,
     basis_meta: pd.DataFrame,
 ) -> tuple[str, str, pd.Series, str, pd.DataFrame | None, pd.DataFrame | None, str, pd.Series | None]:
-    mode = st.sidebar.radio("市场序列模式", ["单序列", "自定义组合", "预设组合"], key="market_mode")
-
     if mode == "单序列":
         source_key = _source_selectbox("数据板块", "single_source", list(SOURCE_LABELS))
         frame = sources[source_key]
@@ -2248,7 +2188,7 @@ def _build_analysis_target(
         fallback = sources["wind"].columns[0]
         return "wind", fallback, sources["wind"][fallback], fallback, None, None, "", None
 
-    name = _grouped_strategy_selectbox(strategy_df, "preset")
+    name = preset_name
     formula_map = dict(zip(strategy_df["StrategyName"], strategy_df["Formula"]))
     frame = portfolios[[name]].rename(columns={name: "target"})
     filtered, _ = _apply_date_filter(frame, ["target"], "preset")
@@ -2309,7 +2249,10 @@ def _render_market_view(
         st.warning(freshness_warning)
 
     overview_tab, driver_tab, risk_tab, seasonal_tab = st.tabs(["概览", "拆解分析", "风控分析", "季节性"])
+    is_polymer = driver_strategy_row is not None and driver_strategy_row.get("Category") == POLYMER_MOPJ_CATEGORY
     with overview_tab:
+        if is_polymer:
+            _render_preset_structure_section(portfolios, strategy_df, driver_strategy_row)
         _render_section_intro("Overview", "主图与结构快照", "先看路径和分布，再看自定义组合的可用区间与对齐结果。")
         _render_research_snapshot(series, title)
         top_left, top_right = st.columns([1.9, 1.1])
@@ -2329,7 +2272,8 @@ def _render_market_view(
             )
         _render_dual_axis_comparison(series, title, merged_for_formula, SOURCE_COLORS.get(source_key, "#6f8fa8"))
         _render_propylene_basis_structure_section(source_key, title, merged_for_formula)
-        _render_preset_structure_section(portfolios, strategy_df, driver_strategy_row)
+        if not is_polymer:
+            _render_preset_structure_section(portfolios, strategy_df, driver_strategy_row)
 
         if coverage is not None:
             st.markdown('<div class="section-chip">可用区间</div>', unsafe_allow_html=True)
@@ -2354,16 +2298,38 @@ def _render_market_view(
 
 def _render_downstream_board(downstream_df: pd.DataFrame, downstream_meta: pd.DataFrame) -> None:
     _render_section_intro("Downstream", "下游指标板块", "统一查看粉料分层价格、利润、净回值和综合指标。")
-    latest = downstream_df.dropna(how="all").iloc[-1]
+    snapshots: dict[str, tuple[object, str]] = {}
+    for column in downstream_df.columns:
+        clean = downstream_df[column].dropna()
+        snapshots[column] = (clean.iloc[-1], clean.index[-1].date().isoformat()) if not clean.empty else (float("nan"), "无有效数据")
 
     def _format_powder_price(value: object) -> str:
         return "NA" if pd.isna(value) else _format_metric(float(value))
 
-    top = st.columns(4)
-    top[0].metric("山东PP粉料最低价", _format_powder_price(latest.get(POWDER_REGION_METRICS["山东"])))
-    top[1].metric("华东PP粉料最低价", _format_powder_price(latest.get(POWDER_REGION_METRICS["华东"])))
-    top[2].metric("下游综合利润", _format_metric(latest.get("下游综合利润")))
-    top[3].metric("综合净回值", _format_metric(latest.get("综合净回值")))
+    headline_metrics = [
+        ("山东PP粉料最低价", POWDER_REGION_METRICS["山东"]),
+        ("华东PP粉料最低价", POWDER_REGION_METRICS["华东"]),
+        ("下游综合利润", "下游综合利润"),
+        ("综合净回值", "综合净回值"),
+    ]
+    st.markdown(
+        """<style>
+        .st-key-downstream_headlines [data-testid="stMetricValue"] > div {
+            font-size: clamp(16px, 1.7vw, 40px);
+        }
+        </style>""",
+        unsafe_allow_html=True,
+    )
+    with st.container(key="downstream_headlines"):
+        top = st.columns(4)
+        for column, (label, metric) in zip(top, headline_metrics):
+            value, date = snapshots.get(metric, (float("nan"), "无有效数据"))
+            column.metric(label, _format_powder_price(value))
+            column.caption(f"有效观察日：{date}")
+    for metric in ("下游综合利润", "综合净回值"):
+        warning = downstream_df.attrs.get("metric_metadata", {}).get(metric, {}).get("quality_warning", "")
+        if warning:
+            st.warning(warning)
 
     preferred_categories = ["粉料价格", "利润", "净回值", "综合"]
     available_category_set = set(downstream_meta["category"].astype(str)) - {"原始映射"}
@@ -2377,7 +2343,8 @@ def _render_downstream_board(downstream_df: pd.DataFrame, downstream_meta: pd.Da
             metric_name = str(row["metric"])
             if metric_name not in downstream_df.columns:
                 continue
-            snapshot_rows.append({"分类": category, "指标": metric_name, "最新值": _format_metric(latest.get(metric_name))})
+            value, date = snapshots[metric_name]
+            snapshot_rows.append({"分类": category, "指标": metric_name, "最新值": _format_metric(value), "有效观察日": date})
 
     left, right = st.columns([1.1, 1.9])
     with left:
@@ -2468,7 +2435,7 @@ def run_dashboard_app() -> None:
             st.sidebar.warning("Excel 自动刷新失败或被跳过，请检查本机 Excel / pywin32 环境。")
 
     try:
-        sources, portfolios, strategy_df, downstream_meta, basis_meta, basis_formula_df = load_all_data(workbook_path)
+        sources, portfolios, strategy_df, downstream_meta, basis_meta, basis_formula_df = load_all_data(workbook_path, workbook.stat().st_mtime_ns)
     except Exception as exc:
         st.error(f"数据加载失败：{exc}")
         logger.exception("Failed to load workbook data")
@@ -2506,7 +2473,24 @@ def run_dashboard_app() -> None:
     )
 
     with market_tab:
+        mode = st.sidebar.radio("市场序列模式", ["单序列", "自定义组合", "预设组合"], key="market_mode")
+        preset_name = ""
+        if mode == "预设组合" and not portfolios.empty:
+            preset_name = _grouped_strategy_selectbox(strategy_df, "preset")
+            row = _lookup_strategy_row(strategy_df, preset_name)
+            if row is not None and row["Category"] == POLYMER_MOPJ_CATEGORY:
+                l_percent = st.sidebar.slider("L 权重", 0, 100, 50, format="%d%%", key="polymer_l_percent")
+                st.sidebar.caption(f"PP 权重 {100 - l_percent}% · 按吨加权")
+                if l_percent != 50:
+                    adjusted = polymer_mopj_strategies(l_percent, APP_CONFIG["excel"].get("fx_column", "USDCHY"))
+                    strategy_df = pd.concat([
+                        strategy_df.loc[strategy_df["Category"] != POLYMER_MOPJ_CATEGORY], adjusted
+                    ], ignore_index=True)
+                    recalculated = build_portfolios(merged_for_formula, adjusted)
+                    portfolios = pd.concat([portfolios.drop(columns=recalculated.columns), recalculated], axis=1)
         source_key, title, series, formula, combo_frame, coverage, note, driver_strategy_row = _build_analysis_target(
+            mode,
+            preset_name,
             sources,
             portfolios,
             strategy_df,
@@ -2516,6 +2500,8 @@ def run_dashboard_app() -> None:
         series = series.dropna()
         if series.empty:
             st.warning("当前选择没有可用样本。")
+            if driver_strategy_row is not None and driver_strategy_row.get("Category") == POLYMER_MOPJ_CATEGORY:
+                _render_preset_structure_section(portfolios, strategy_df, driver_strategy_row)
         else:
             _render_market_view(
                 workbook_path,

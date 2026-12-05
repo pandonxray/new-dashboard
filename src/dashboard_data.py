@@ -10,7 +10,7 @@ import pandas as pd
 from .basis_engine import build_basis_tables
 from .data_loader import load_timeseries_from_excel
 from .industry_engine import build_propylene_profit_dashboard
-from .portfolio_engine import build_portfolios
+from .portfolio_engine import build_portfolios, polymer_mopj_strategies
 from .utils import load_yaml
 
 
@@ -95,19 +95,13 @@ def load_dashboard_data(
 
     strategy_cfg = load_yaml(root / "config" / "strategy.yaml")
     strategy_df = pd.DataFrame(strategy_cfg.get("strategies", []))
-    if not strategy_df.empty:
-        strategy_df = strategy_df.rename(
-            columns={
-                "name": "StrategyName",
-                "formula": "Formula",
-                "enabled": "Enabled",
-                "category": "Category",
-                "notes": "Notes",
-            }
-        )
-        portfolios = build_portfolios(merged_for_formula, strategy_df)
-    else:
-        portfolios = pd.DataFrame(index=merged_for_formula.index)
+    strategy_df = strategy_df.rename(columns={
+        "name": "StrategyName", "formula": "Formula", "enabled": "Enabled",
+        "category": "Category", "notes": "Notes",
+    })
+    polymer_rows = polymer_mopj_strategies(fx_column=excel_cfg.get("fx_column", "USDCHY"))
+    strategy_df = pd.concat([strategy_df, polymer_rows], ignore_index=True)
+    portfolios = build_portfolios(merged_for_formula, strategy_df)
 
     return DashboardDataBundle(
         sources={

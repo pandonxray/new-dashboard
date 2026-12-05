@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -12,13 +13,14 @@ from src.utils import load_yaml
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-WORKBOOK_PATH = Path(load_yaml(PROJECT_ROOT / "config" / "app.yaml")["excel"]["workbook_path"])
+WORKBOOK_PATH = Path(os.environ.get("DASHBOARD_WORKBOOK_PATH") or load_yaml(PROJECT_ROOT / "config" / "app.yaml")["excel"]["workbook_path"])
 
 
 async def _exercise_stdio_server() -> tuple[set[str], bool, bool]:
     parameters = StdioServerParameters(
         command=sys.executable,
         args=[str(PROJECT_ROOT / "mcp_server.py")],
+        env={"DASHBOARD_WORKBOOK_PATH": str(WORKBOOK_PATH)},
     )
     async with stdio_client(parameters) as (read_stream, write_stream):
         async with ClientSession(read_stream, write_stream) as session:

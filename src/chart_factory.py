@@ -11,6 +11,7 @@ import plotly.graph_objects as go
 
 from .risk_engine import percentile_of_value, zscore_of_value
 from .seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
+from .static_export import configure_static_export_browser
 
 
 SNAPSHOT_COLORS = {
@@ -331,13 +332,13 @@ def build_seasonal_chart(
             xanchor="left",
             font=dict(size=22, color="#243447"),
         ),
-        margin=dict(l=54, r=24, t=82, b=44),
+        margin=dict(l=54, r=24, t=92, b=100),
         legend=dict(
             orientation="h",
-            yanchor="bottom",
-            y=1.015,
-            xanchor="right",
-            x=1,
+            yanchor="top",
+            y=-0.09,
+            xanchor="center",
+            x=0.5,
             bgcolor="rgba(255,255,255,0.70)",
             borderwidth=0,
             font=dict(size=11),
@@ -844,37 +845,61 @@ def export_report_charts(
     manifest: list[dict[str, Any]] = []
     exported: list[str] = []
     errors: list[str] = []
+    skipped: list[dict[str, str]] = []
+    configure_static_export_browser()
 
     for result in results:
         if selected_ids and result.chart_id not in selected_ids:
             continue
         filename = f"{page_type}_{result.chart_id}.png"
         file_path = output_path / filename
+        entry = {
+            "chart_id": result.chart_id,
+            "title": result.title,
+            "source_series": result.source_series,
+            "latest_date": result.meta.get("latest_date"),
+            "output_path": None,
+            "status": result.status,
+            "message": result.message,
+            "unit": result.meta.get("unit"),
+            "formula": result.meta.get("formula"),
+            "source_label": result.meta.get("source_label"),
+            "frequency": result.meta.get("frequency"),
+            "lag_tolerance_days": result.meta.get("lag_tolerance_days"),
+            "source_notes": result.meta.get("source_notes", ""),
+            "input_fields": result.meta.get("input_fields", ""),
+            "quality_warning": result.meta.get("quality_warning", ""),
+            "freshness_diagnostics": result.meta.get("freshness_diagnostics", []),
+        }
+        if result.status != "ready" or not result.fig.data:
+            reason = result.message or "没有可绘制的有效数据"
+            skipped.append({"chart_id": result.chart_id, "title": result.title, "reason": reason})
+            entry.update(status="missing", message=reason)
+            manifest.append(entry)
+            continue
         try:
             result.fig.write_image(str(file_path), width=result.fig.layout.width, height=result.fig.layout.height, scale=2)
             exported.append(str(file_path))
         except Exception as exc:  # Plotly raises when kaleido is unavailable.
             errors.append(f"{result.chart_id}: {exc}")
+            entry.update(status="export_error", message=str(exc))
+            manifest.append(entry)
             continue
-        manifest.append(
-            {
-                "chart_id": result.chart_id,
-                "title": result.title,
-                "source_series": result.source_series,
-                "latest_date": result.meta.get("latest_date"),
-                "output_path": str(file_path),
-                "status": result.status,
-                "message": result.message,
-                "unit": result.meta.get("unit"),
-                "formula": result.meta.get("formula"),
-                "source_label": result.meta.get("source_label"),
-                "frequency": result.meta.get("frequency"),
-                "lag_tolerance_days": result.meta.get("lag_tolerance_days"),
-            }
-        )
+        entry["output_path"] = str(file_path)
+        manifest.append(entry)
 
     (output_path / "chart_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2, default=_json_default), encoding="utf-8")
-    summary = {"page_type": page_type, "output_dir": str(output_path), "exported": exported, "errors": errors}
+    summary = {
+        "page_type": page_type,
+        "output_dir": str(output_path),
+        "requested_count": len(manifest),
+        "exported": exported,
+        "exported_count": len(exported),
+        "skipped": skipped,
+        "skipped_count": len(skipped),
+        "errors": errors,
+        "error_count": len(errors),
+    }
     (output_path / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2, default=_json_default), encoding="utf-8")
 
     for name, table in (tables or {}).items():

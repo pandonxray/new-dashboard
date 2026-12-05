@@ -12,6 +12,7 @@ import pandas as pd
 
 from .dashboard_data import DashboardDataBundle, SOURCE_LABELS, load_dashboard_data, series_groups
 from .metric_metadata import resolve_metric_metadata
+from .portfolio_engine import build_portfolios, polymer_mopj_strategies
 from .risk_engine import summarize_risk_metrics
 from .seasonal_engine import seasonal_stats
 from .utils import load_yaml
@@ -396,6 +397,33 @@ class DashboardAnalysisService:
                 "change_correlation": transformed.corr(min_periods=3).to_dict(),
             }
         )
+
+    def get_polymer_mopj_curve(self, l_percent: int = 50, as_of_date: str | None = None) -> dict[str, Any]:
+        bundle = self._ensure_loaded()
+        fx = self.app_config["excel"].get("fx_column", "USDCHY")
+        strategies = polymer_mopj_strategies(l_percent, fx)
+        if l_percent == 50:
+            curve = bundle.portfolios.loc[:, strategies["StrategyName"]]
+        else:
+            legs = bundle.sources["wind"].join(bundle.sources["manual"], how="outer")
+            curve = build_portfolios(legs, strategies)
+        end = self._parse_date(as_of_date, "as_of_date")
+        if end is not None:
+            curve = curve.loc[curve.index <= end]
+        valid = curve.dropna(how="all")
+        latest = valid.index.max() if not valid.empty else None
+        values = valid.iloc[-1] if latest is not None else pd.Series(dtype=float)
+        return _json_safe({
+            "workbook_path": str(self.workbook_path),
+            "workbook_modified_at": datetime.fromtimestamp(self._workbook_mtime_ns / 1e9, tz=timezone.utc),
+            "observation_date": latest, "as_of_date": as_of_date,
+            "l_percent": l_percent, "pp_percent": 100 - l_percent, "unit": "元/吨", "frequency": "工作日",
+            "missing_months": [name[-2:] for name in strategies["StrategyName"] if pd.isna(values.get(name))],
+            "months": [
+                {"month": row.StrategyName[-2:], "value": values.get(row.StrategyName), "formula": row.Formula}
+                for row in strategies.itertuples()
+            ],
+        })
 
     def get_pp_powder_prices(
         self,

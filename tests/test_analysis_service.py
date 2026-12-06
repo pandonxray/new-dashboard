@@ -84,3 +84,63 @@ def test_powder_query_normalizes_045_to_45(tmp_path):
     assert len(result["metrics"]) == 1
     assert result["metrics"][0]["metric"].endswith("牌号45")
     assert len(result["observations"]) == 3
+
+
+def test_report_tools_rank_and_anchor_observed_days(tmp_path):
+    service = _service_with_bundle(tmp_path)
+    assert service.list_report_charts()["sections"][0]["charts"][0]["chart_id"] == "position_monitor"
+    wind = service._bundle.sources["wind"]
+    wind["LPG01"] = wind["PL01"]
+    wind.loc[pd.Timestamp("2025-01-06"), "LPG01"] = None
+    ranked = service.get_daily_movers(5, "2025-01-08")
+    group = next(g for g in ranked["groups"] if g["unit"] == "元/吨")
+    assert group["latest_date"] == "2025-01-08"
+    row = next(r for r in group["rows"] if r["指标"] == "PG 01月")
+    assert row["起始日期"] == "2025-01-02" and row["5D变化"] == 6
+    assert service.get_daily_movers(20, "2000-01-01")["groups"] == []
+    with pytest.raises(ValueError, match="window"):
+        service.get_daily_movers(2)
+    curve = service.get_report_chart("pl_curve_snapshots", as_of_date="2025-07-01")
+    assert curve["status"] == "ready"
+    latest = next(x for x in curve["snapshots"] if x["period"] == "最新")
+    assert latest["date"] == "2025-07-01"
+    assert latest["values"]["01"] == wind.loc["2025-07-01", "PL01"]
+    assert len(curve["snapshots"]) == 7
+    assert service.get_report_chart("netback_spot")["status"] == "missing"
+
+
+def test_yearly_quotes_respect_date_filter_even_with_one_history_row(tmp_path):
+    service = _service_with_bundle(tmp_path)
+    metric = "wind:PL01"
+    result = service.get_series(metric, end_date="2025-01-12", limit=1, quote_years=[2024, 2025])
+    yearly, empty = result["annual_quotes"]
+    assert result["returned_observations"] == 1 and yearly["count"] == 12
+    assert yearly["last_quote_date"] == yearly["dates"][-1] == "2025-01-12"
+    assert yearly["last_value"] == result["metadata"]["latest_value"]
+    assert empty["last_value"] is None and empty["dates"] == []
+    with pytest.raises(ValueError, match="quote_years"):
+        service.get_series(metric, quote_years=[])
+    result = service.monthly_research("PL", as_of_date="2025-04-10", quote_years=[2025])
+    assert result["curves"][-1]["period"] == "3 个月前"
+    assert result["annual_quotes"][0]["last_quote_date"] == "2025-04-10"
+
+
+def test_positive_basis_still_compares_in_price_differences(tmp_path):
+    service = _service_with_bundle(tmp_path)
+    wind = service._bundle.sources["wind"]
+    service._bundle.sources["basis"]["basis_test"] = wind["PL01"] / 20
+    result = service.compare_series(["basis:basis_test", "wind:PL01"])
+    assert result["return_basis"] == {"basis:basis_test": "difference", "wind:PL01": "pct_change"}
+
+
+def test_workbook_path_precedence(tmp_path, monkeypatch):
+    from src.utils import default_workbook_path
+
+    config = {"excel": {"workbook_path": "packaged.xlsx"}}
+    monkeypatch.delenv("DASHBOARD_WORKBOOK_PATH", raising=False)
+    assert default_workbook_path(config, tmp_path) == "packaged.xlsx"
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "workbook.local.yaml").write_text("workbook_path: local.xlsx", encoding="utf8")
+    assert default_workbook_path(config, tmp_path) == "local.xlsx"
+    monkeypatch.setenv("DASHBOARD_WORKBOOK_PATH", "environment.xlsx")
+    assert default_workbook_path(config, tmp_path) == "environment.xlsx"

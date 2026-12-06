@@ -10,7 +10,8 @@ mcp = FastMCP(
     instructions=(
         "Read-only analytics access to the local propylene industry dashboard and its Excel workbook. "
         "Call list_metrics before analysis when an exact metric_id is unknown. "
-        "Use source:metric metric_ids to avoid ambiguity. The workbook reloads automatically after it changes."
+        "Use source:metric metric_ids to avoid ambiguity. For V6 reports start with list_report_charts, "
+        "then get_report_chart. For daily rankings use get_daily_movers. The workbook reloads after it changes."
     ),
     json_response=True,
 )
@@ -47,14 +48,15 @@ def get_series(
     start_date: str | None = None,
     end_date: str | None = None,
     limit: int = 500,
+    quote_years: list[int] | None = None,
 ) -> dict:
-    """读取一个指标的日度时间序列、元数据和最新变化；日期使用YYYY-MM-DD。"""
+    """读取指标序列、元数据和变化。quote_years 可选 1–10 个年份，返回筛选日期内各年实际报价及末值。"""
     return service.get_series(
         metric=metric,
         source=source,
         start_date=start_date,
         end_date=end_date,
-        limit=limit,
+        limit=limit, quote_years=quote_years,
     )
 
 
@@ -96,16 +98,38 @@ def compare_series(
 
 @mcp.tool()
 def get_polymer_mopj_curve(l_percent: int = 50, as_of_date: str | None = None) -> dict:
-    """按交割月份查询 L/PP 篮子减 MOPJ 折人民币的价差。L 权重 0–100%，PP 自动取余。"""
+    """按交割月份查询 L+PP-MOPJ 价差。L 权重 0–100%，PP 自动取余。"""
     return service.get_polymer_mopj_curve(l_percent, as_of_date)
 
 
 @mcp.tool()
 def monthly_research(family: str | None = None, group: str = "market", first_month: str = "01",
                      second_month: str | None = None, l_percent: int = 50,
-                     as_of_date: str | None = None, limit: int = 120) -> dict:
-    """列品种或固定头寸，查同月报价或自定义月差、六期结构及逐月变化。group 为 market 或 position。"""
-    return service.monthly_research(family, group, first_month, second_month, l_percent, as_of_date, limit)
+                     as_of_date: str | None = None, limit: int = 120,
+                     quote_years: list[int] | None = None, structure_view: str = "rolling") -> dict:
+    """查品种或固定头寸的月价、自定义月差、最多七期结构。group 取 market 或 position。quote_years 可选 1–10 年的实际报价。structure_view 取 rolling 或 fixed。"""
+    return service.monthly_research(family, group, first_month, second_month, l_percent, as_of_date, limit, quote_years, structure_view)
+
+
+@mcp.tool()
+def list_report_charts(report: str = "weekly") -> dict:
+    """列出 V6 周报 weekly 或日报 daily 的固定模板，返回章节、图名及可查询的 chart_id。"""
+    return service.list_report_charts(report)
+
+
+@mcp.tool()
+def get_report_chart(chart_id: str, l_percent: int = 50, as_of_date: str | None = None,
+                     structure_view: str = "rolling") -> dict:
+    """按图号取周报或日报图的数据、口径和质量提示。支持历史截止日、L 权重 0–100，结构横轴取 rolling 或 fixed。
+    结构图返回各期逐月值，季节图返回各年末值，研究图返回持仓监控、周变化贡献或同日估值。
+    """
+    return service.get_report_chart(chart_id, l_percent, as_of_date, structure_view)
+
+
+@mcp.tool()
+def get_daily_movers(window: int = 1, as_of_date: str | None = None) -> dict:
+    """查询截止日的 1、5 或 20 个有效报价期异动。按单位和报价日分组，每行含实际起止日。"""
+    return service.get_daily_movers(window, as_of_date)
 
 
 @mcp.tool()

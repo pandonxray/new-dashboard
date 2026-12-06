@@ -46,6 +46,9 @@ def test_stdio_server_handshake_and_real_data_calls():
         "analyze_series",
         "compare_series",
         "get_pp_powder_prices",
+        "list_report_charts",
+        "get_report_chart",
+        "get_daily_movers",
     }.issubset(tool_names)
     assert status_error is False
     assert powder_error is False

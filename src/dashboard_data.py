@@ -34,6 +34,22 @@ class DashboardDataBundle:
     basis_formula_df: pd.DataFrame
 
 
+def merge_formula_inputs(wind_df, wind_continue_df, manual_df, spot_df, basis_formula_df):
+    """Align all formula inputs on their observation dates, keeping each raw column once."""
+    base_formula_cols = set(wind_df.columns) | set(wind_continue_df.columns) | set(manual_df.columns) | set(spot_df.columns)
+    basis_helper_df = basis_formula_df.drop(
+        columns=[column for column in basis_formula_df.columns if column in base_formula_cols],
+        errors="ignore",
+    )
+    return (
+        wind_df.join(wind_continue_df, how="outer")
+        .join(manual_df, how="outer")
+        .join(spot_df, how="outer")
+        .join(basis_helper_df, how="outer")
+        .sort_index()
+    )
+
+
 def load_dashboard_data(
     workbook_path: str | Path,
     app_config: dict[str, Any],
@@ -80,18 +96,7 @@ def load_dashboard_data(
         spot_df,
         fx_column=excel_cfg.get("fx_column", "USDCHY"),
     )
-    base_formula_cols = set(wind_df.columns) | set(wind_continue_df.columns) | set(manual_df.columns) | set(spot_df.columns)
-    basis_helper_df = basis_formula_df.drop(
-        columns=[column for column in basis_formula_df.columns if column in base_formula_cols],
-        errors="ignore",
-    )
-    merged_for_formula = (
-        wind_df.join(wind_continue_df, how="outer")
-        .join(manual_df, how="outer")
-        .join(spot_df, how="outer")
-        .join(basis_helper_df, how="outer")
-        .sort_index()
-    )
+    merged_for_formula = merge_formula_inputs(wind_df, wind_continue_df, manual_df, spot_df, basis_formula_df)
 
     strategy_cfg = load_yaml(root / "config" / "strategy.yaml")
     strategy_df = pd.DataFrame(strategy_cfg.get("strategies", []))

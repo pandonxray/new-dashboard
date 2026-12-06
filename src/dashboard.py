@@ -25,7 +25,7 @@ if not hasattr(np, "unicode_"):
 _PLOTLY_KEY_COUNTER = count()
 
 try:
-    from .dashboard_data import load_dashboard_data
+    from .dashboard_data import load_dashboard_data, merge_formula_inputs
     from .data_freshness import diagnose_metric_freshness, format_freshness_warning, latest_reference_date
     from .driver_engine import (
         build_driver_diagnostics,
@@ -45,9 +45,9 @@ try:
     from .report_pages import render_report_page
     from .risk_engine import build_risk_report, percentile_of_value, var_es_over_window, zscore_of_value
     from .seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
-    from .utils import load_yaml, setup_logging
+    from .utils import default_workbook_path, load_yaml, setup_logging
 except ImportError:
-    from src.dashboard_data import load_dashboard_data
+    from src.dashboard_data import load_dashboard_data, merge_formula_inputs
     from src.data_freshness import diagnose_metric_freshness, format_freshness_warning, latest_reference_date
     from src.driver_engine import (
         build_driver_diagnostics,
@@ -67,7 +67,7 @@ except ImportError:
     from src.report_pages import render_report_page
     from src.risk_engine import build_risk_report, percentile_of_value, var_es_over_window, zscore_of_value
     from src.seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
-    from src.utils import load_yaml, setup_logging
+    from src.utils import default_workbook_path, load_yaml, setup_logging
 
 
 if getattr(sys, "frozen", False):
@@ -668,7 +668,7 @@ def _apply_date_filter(frame: pd.DataFrame, required_cols: list[str], key_prefix
 
 
 def _sidebar_excel_path() -> str:
-    default_path = os.getenv("DASHBOARD_WORKBOOK_PATH") or APP_CONFIG["excel"]["workbook_path"]
+    default_path = default_workbook_path(APP_CONFIG, BASE_DIR)
     st.sidebar.markdown("### Excel 数据源")
     source_mode = st.sidebar.radio("选择方式", ["本地路径", "拖拽/上传Excel"], key="excel_source_mode")
     if source_mode == "本地路径":
@@ -1709,14 +1709,16 @@ def _render_preset_structure_section(
     latest_structure_date = structure_frame.dropna(how="all").index.max()
     anchor_date = pd.Timestamp.today() if anchor_choice == "当前自然月" else pd.Timestamp(latest_structure_date)
     anchor_month = f"{anchor_date.month:02d}"
+    structure_view = st.radio("结构图横轴", ["滚动月份", "固定交割月"], horizontal=True, key=f"preset_axis_{category}")
     _render_section_intro(
         "Structure",
         "预设组合月度结构",
-        f"{display_category} 同一口径下的月份结构，从锚点月 M={anchor_month} 开始向后滚动展示。",
+        f"{display_category} 同一口径下的月份结构，锚点月 M={anchor_month}，横轴按{structure_view}展示。",
     )
 
     artifact = build_spread_structure_chart(
         spread_family=PRESET_STRUCTURE_PREFIX,
+        structure_view="rolling" if structure_view == "滚动月份" else "fixed",
         display_family=display_category,
         tenors=tenors,
         snapshot_offsets=REPORT_CONFIG.get("snapshot_offsets", []),
@@ -1744,7 +1746,7 @@ def _render_preset_structure_section(
             value = latest_row.get(column)
             rows.append(
                 {
-                    "滚动位置": "M" if idx == 0 else f"M+{idx}",
+                    "滚动位置": artifact.meta["monthly_axis"][idx]["relative_month"],
                     "月份": month,
                     "组合": monthly_columns.get(month, ""),
                     "最新值": _format_metric(float(value)) if pd.notna(value) else "N/A",
@@ -1808,7 +1810,10 @@ def _render_propylene_basis_structure_section(
         f"丙烯基差期限结构 · {benchmark_label}",
         f"同一现货口径分别减去 PL 月份合约；从锚点月 M={anchor_month} 展示到 M+2。",
     )
+    structure_view = st.radio("结构图横轴", ["滚动月份", "固定交割月"], horizontal=True,
+                              key=f"basis_axis_{benchmark_label}")
     artifact = build_spread_structure_chart(
+        structure_view="rolling" if structure_view == "滚动月份" else "fixed",
         spread_family=family_prefix,
         display_family=f"{benchmark_label}基差",
         tenors=PRESET_STRUCTURE_MONTHS,
@@ -1833,7 +1838,7 @@ def _render_propylene_basis_structure_section(
         value = latest_row.get(column, np.nan)
         rows.append(
             {
-                "滚动位置": "M" if offset == 0 else f"M+{offset}",
+                "滚动位置": artifact.meta["monthly_axis"][offset]["relative_month"],
                 "月份合约": f"PL{month}",
                 "计算公式": f"{benchmark_label}现货 - PL{month}",
                 "最新基差": _format_metric(float(value)) if pd.notna(value) else "N/A",
@@ -2227,26 +2232,8 @@ def run_dashboard_app() -> None:
         _render_downstream_board(sources["downstream"], downstream_meta, workbook, latest_reference_date(sources))
         return
 
-    merged_for_formula = (
-        sources["wind"]
-        .join(sources["wind_continue"], how="outer")
-        .join(sources["manual"], how="outer")
-        .join(sources["spot"], how="outer")
-        .join(
-            basis_formula_df.drop(
-                columns=[
-                    col
-                    for col in basis_formula_df.columns
-                    if col in set(sources["wind"].columns)
-                    | set(sources["wind_continue"].columns)
-                    | set(sources["manual"].columns)
-                    | set(sources["spot"].columns)
-                ],
-                errors="ignore",
-            ),
-            how="outer",
-        )
-        .sort_index()
+    merged_for_formula = merge_formula_inputs(
+        sources["wind"], sources["wind_continue"], sources["manual"], sources["spot"], basis_formula_df
     )
 
     def _reload_for_report() -> bool:

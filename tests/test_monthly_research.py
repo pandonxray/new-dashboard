@@ -25,10 +25,10 @@ def test_dates_gaps_and_calendar_month_clamp():
         month_spread(frame, "01", "01")
     artifact = structure_chart(snap, ["1 个月前"], True, "测试", "元/吨", "Test.xlsx", "2024-03-31")
     assert list(artifact.fig.data[0].y)[0] == 6
-    assert list(artifact.fig.data[1].x) == ["01"]
-    tag = next(a for a in artifact.fig.layout.annotations if a.showarrow)
-    assert (tag.x, tag.y) == (0, 6)
-    assert "2024-02-29" in tag.text and "6.00" in tag.text
+    assert len(artifact.fig.data) == 1
+    assert pd.isna(artifact.fig.data[0].y[1])
+    assert artifact.fig.data[0].meta["date"] == "2024-02-29"
+    assert not any(a.showarrow for a in artifact.fig.layout.annotations)
 
 
 def test_actual_season_endpoint_and_leap_day():
@@ -80,10 +80,12 @@ def test_current_structure_is_drawn_last_even_with_reordered_choices():
                  for k, n in [("最新", 0), ("1 周前", 7), ("1 个月前", 31)]}
     chart = structure_chart(snapshots, ["1 周前", "最新", "1 个月前"], False, "PP", "元/吨", "test", current)
     curves = [t for t in chart.fig.data if t.showlegend is not False]
-    assert [t.name for t in curves] == ["1 个月前", "1 周前", "最新"]
+    assert [t.meta["period"] for t in curves] == ["1 个月前", "1 周前", "最新"]
+    assert all(t.meta["date"] in t.name for t in curves)
     assert curves[-1].line.width > curves[0].line.width
     assert curves[0].line.color != curves[1].line.color
-    assert sum(a.text.startswith("最新 · ") for a in chart.fig.layout.annotations) == 1
+    assert not any(a.showarrow for a in chart.fig.layout.annotations)
+    assert list(chart.fig.layout.xaxis.ticktext) == ["M+2<br>01月", "M+3<br>02月"]
 
 
 def test_season_reference_uses_equal_year_weights_and_tracks_visible_years():
@@ -104,3 +106,20 @@ def test_season_reference_uses_equal_year_weights_and_tracks_visible_years():
     assert not tag(history_only) and not any(s.name == "season_asof" for s in history_only.layout.shapes)
     assert sum(s.name == "season_asof" for s in thin.layout.shapes) == 1
     assert not tag(visible_season(fig, {"season_thirds"}))
+
+def test_rolling_and_fixed_curve_share_contract_quotes_across_new_year():
+    m = ["01", "02", "11", "12"]
+    days = pd.to_datetime(["2025-11-24", "2025-11-28"])
+    frame = pd.DataFrame([[1., 2., 11., 12.], [3., 4., 13., float("nan")]], index=days, columns=m)
+    snap = curve_snapshots(frame, days[-1])
+    for change in (False, True):
+        values = []
+        for mode, order in (("rolling", ["11", "12", "01", "02"]), ("fixed", m)):
+            item = structure_chart(snap, snap.keys(), change, "PDH", "元/吨", "fixture", days[-1], mode)
+            assert [r["month"] for r in item.meta["monthly_axis"]] == order
+            assert all(t.mode == "lines+markers" for t in item.fig.data)
+            assert not any(a.showarrow for a in item.fig.layout.annotations)
+            vals = pd.Series(item.fig.data[-1].y, index=order).sort_index()
+            assert pd.isna(vals["12"])
+            values.append(vals)
+        pd.testing.assert_series_equal(*values)

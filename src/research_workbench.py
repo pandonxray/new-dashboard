@@ -7,7 +7,7 @@ import streamlit as st
 from .dashboard_data import SOURCE_LABELS, series_groups
 from .metric_metadata import resolve_metric_metadata
 from .monthly_research import (
-    L_MINUS_PP, SNAPSHOTS, adjacent_spreads, curve_snapshots, market_families,
+    L_MINUS_PP, SNAPSHOTS, STRUCTURE_VIEWS, delivery_axis, adjacent_spreads, curve_snapshots, market_families,
     market_months, month_spread, position_months,
 )
 from .portfolio_engine import POLYMER_MOPJ_CATEGORY, polymer_mopj_label
@@ -226,11 +226,19 @@ def render_workbench(page, workbook, sources, portfolios, strategies, downstream
         periods = st.multiselect("曲线比较日", SNAPSHOTS, default=list(SNAPSHOTS), key="wb_offsets")
         st.caption("1、3 日按有报价的观察日计。周、月从最新报价日回溯，节假日取目标日及之前最近报价。")
     change = view in ("结构变化", "品种全合约结构变化")
-    show_research_chart(structure_chart(snapshots, periods, change, curve_title, unit, Path(workbook).name, cutoff),
-                        workbook, "curve")
+    view_choice = st.radio("结构横轴", ["rolling", "fixed", "both"], horizontal=True,
+                           format_func=lambda k: STRUCTURE_VIEWS.get(k, "两图对照"), key=f"wb_structure_axis_{page}")
+    for axis_view in (("rolling", "fixed") if view_choice == "both" else (view_choice,)):
+        chart = structure_chart(snapshots, periods, change, curve_title, unit, Path(workbook).name, cutoff, axis_view)
+        show_research_chart(chart, workbook, f"curve_{axis_view}")
     if snapshots:
         current = snapshots["最新"][1]
         rows = {f"{label} · {day:%Y-%m-%d}": current - row if change else row
                 for label, (day, row) in snapshots.items() if label in periods and not (change and label == "最新")}
         with st.expander("逐月结构数值"):
-            st.dataframe(pd.DataFrame(rows).T, use_container_width=True)
+            day = snapshots["最新"][0]
+            axis = delivery_axis(current.index, day, "rolling" if view_choice == "both" else view_choice)
+            detail = pd.DataFrame(rows).T.reindex(columns=[r["month"] for r in axis])
+            if view_choice != "fixed":
+                detail.columns = [f"{r['relative_month']} · {r['month']}月" for r in axis]
+            st.dataframe(detail, use_container_width=True)

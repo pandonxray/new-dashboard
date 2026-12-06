@@ -7,7 +7,8 @@ from textwrap import wrap
 import pandas as pd
 import plotly.graph_objects as go
 
-from .chart_factory import ChartArtifact, CurveEnd, _apply_report_layout, comparison_line, label_curve_ends
+from .chart_factory import ChartArtifact, CurveEnd, _apply_report_layout, apply_structure_axis, comparison_line, label_curve_ends
+from .monthly_research import delivery_axis, STRUCTURE_VIEWS
 
 COLORS = ("#075c94", "#b35d36", "#247b6c", "#7064a0", "#987823", "#397e95", "#904c74", "#637641")
 
@@ -79,7 +80,7 @@ def update_season_reference(fig, *, hidden=False):
                 text=f"往年{label}中位数 {median.loc[period]:,.2f} {unit}　·　阴影为各年旬中位数的中间 50%")
 
 
-def research_chart(title, lines, unit, source, cutoff, note, kind="history", current_date=None, show_reference=False):
+def research_chart(title, lines, unit, source, cutoff, note, kind="history", current_date=None, show_reference=False, structure_view="rolling"):
     """Lines contain (legend, x-indexed observations, actual dates aligned to that index)."""
     fig = go.Figure()
     endpoints = []
@@ -87,7 +88,11 @@ def research_chart(title, lines, unit, source, cutoff, note, kind="history", cur
     lows, highs = [], []
     structure = kind in ("curve", "change")
     seasonal = kind == "season"
+    month_axis = delivery_axis(lines[0][1].index, current_date, structure_view) if structure and lines else []
+    months = [row["month"] for row in month_axis]
     for label, values, dates in lines:
+        if structure:
+            values, dates = values.reindex(months), dates.reindex(months)
         valid = values.dropna()
         if valid.empty:
             continue
@@ -108,17 +113,24 @@ def research_chart(title, lines, unit, source, cutoff, note, kind="history", cur
             style = dict(color=COLORS[len(endpoints) % len(COLORS)], width=3.1 if not endpoints else 1.8)
         color = style["color"]
         axis = values.index.to_pydatetime().tolist() if isinstance(values.index, pd.DatetimeIndex) else values.index.tolist()
+        legend_label = f"{label} · {end_date:%Y-%m-%d}" if structure else label
+        hover = "%{customdata} · %{y:,.2f}<extra>%{fullData.name}</extra>"
+        extra = actual.dt.strftime("%Y-%m-%d").tolist()
+        if structure:
+            axis = list(range(len(month_axis)))
+            extra = [f"{row['relative_month']} · {row['month']}月" for row in month_axis]
         fig.add_trace(go.Scatter(
             x=axis, y=values.tolist(), mode="lines+markers" if structure else "lines",
-            name=label, line=style, legendgroup=group, legendrank=rank,
-            marker=dict(size=7 if primary else 3), connectgaps=False, customdata=actual.dt.strftime("%Y-%m-%d").tolist(),
-            hovertemplate="%{customdata} · %{y:,.2f}<extra>%{fullData.name}</extra>",
+            name=legend_label, line=style, legendgroup=group, legendrank=rank,
+            marker=dict(size=7 if primary else 3), connectgaps=False, customdata=extra,
+            meta={"period": label, "date": end_date.date().isoformat()} if structure else None, hovertemplate=hover,
         ))
-        fig.add_trace(go.Scatter(x=[end_x.isoformat() if isinstance(end_x, pd.Timestamp) else end_x],
-                                 y=[end_value], mode="markers", legendgroup=group,
-                                 marker=dict(size=11 if primary else 6, color=color, line=dict(width=1, color="white")),
-                                 showlegend=False, hoverinfo="skip"))
-        tag_x = lines[0][1].index.get_loc(end_x) if structure else end_x
+        if not structure:
+            fig.add_trace(go.Scatter(x=[end_x.isoformat() if isinstance(end_x, pd.Timestamp) else end_x],
+                                     y=[end_value], mode="markers", legendgroup=group,
+                                     marker=dict(size=11 if primary else 6, color=color, line=dict(width=1, color="white")),
+                                     showlegend=False, hoverinfo="skip"))
+        tag_x = end_x
         endpoints.append(CurveEnd(tag_x, end_date, end_value, color, primary, group))
         lows.append(valid.min())
         highs.append(valid.max())
@@ -149,11 +161,12 @@ def research_chart(title, lines, unit, source, cutoff, note, kind="history", cur
                           margin=dict(l=73, t=95, b=108))
         fig.update_xaxes(tickformat="%m月", dtick="M2", range=["2000-01-01", "2000-12-31"])
     if structure:
-        months = list(lines[0][1].index)
-        fig.update_xaxes(type="category", categoryorder="array", categoryarray=months,
-                         tickmode="array", tickvals=months, ticktext=months)
-    label_curve_ends(fig, endpoints, min(lows), max(highs))
-    fig.add_annotation(x=0, y=0, yshift=-57 if seasonal else -43, xref="paper", yref="paper", xanchor="left", yanchor="top",
+        apply_structure_axis(fig, month_axis, structure_view)
+        fig.update_layout(height=540, showlegend=True, margin=dict(r=32, l=65, b=145, t=100),
+                          legend=dict(x=0, y=-.15, xanchor="left", yanchor="top", itemclick="toggle"))
+    else:
+        label_curve_ends(fig, endpoints, min(lows), max(highs))
+    fig.add_annotation(x=0, y=0, yshift=-112 if structure else (-57 if seasonal else -43), xref="paper", yref="paper", xanchor="left", yanchor="top",
                        align="left", showarrow=False, font=dict(size=10, color="#526c7e"),
                        text=f"观察区间　{first} — {latest}<br>{escape(source)}　·　研究截止 {cutoff_text}")
     if seasonal:
@@ -161,7 +174,8 @@ def research_chart(title, lines, unit, source, cutoff, note, kind="history", cur
     ident = sha256(fig.to_json().encode()).hexdigest()[:16]
     return ChartArtifact(f"research_{ident}", title, fig, source_series=note,
                          meta={"latest_date": latest, "as_of_date": cutoff_text, "unit": unit,
-                               "source": source, "formula": note, "window_start": first})
+                               "source": source, "formula": note, "window_start": first,
+                               **({"monthly_axis": month_axis, "structure_view": structure_view} if structure else {})})
 
 
 def history_chart(series, title, unit, source, cutoff, note):
@@ -185,7 +199,7 @@ def season_chart(series, years, title, unit, source, cutoff, note, show_referenc
                           current_date=pd.Timestamp(cutoff), show_reference=show_reference)
 
 
-def structure_chart(snapshots, labels, changes, title, unit, source, cutoff):
+def structure_chart(snapshots, labels, changes, title, unit, source, cutoff, structure_view="rolling"):
     if not snapshots:
         return None
     current_date, current = snapshots["最新"]
@@ -198,5 +212,5 @@ def structure_chart(snapshots, labels, changes, title, unit, source, cutoff):
         lines.append((label, values, pd.Series(day, index=values.index)))
     note = f"{current_date:%Y-%m-%d} 同月报价减各比较日" if changes else "同一条曲线取同一天各月报价"
     label = "结构变化" if changes else "逐月结构"
-    return research_chart(f"{title} · {label}", lines, unit, source, cutoff, note, "change" if changes else "curve",
-                          current_date=current_date)
+    return research_chart(f"{title} · {label}（{STRUCTURE_VIEWS[structure_view]}）", lines, unit, source, cutoff, note,
+                          "change" if changes else "curve", current_date=current_date, structure_view=structure_view)

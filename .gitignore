@@ -13,3 +13,4 @@ outputs/
 data/raw/*.xlsx
 data/processed/*.parquet
 data/processed/*.pkl
+/config/workbook.local.yaml

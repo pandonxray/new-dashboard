@@ -38,7 +38,7 @@ from .data_freshness import (
     latest_reference_date,
 )
 from .metric_metadata import resolve_metric_metadata
-from .monthly_research import MONTHS, position_months
+from .monthly_research import MONTHS, STRUCTURE_VIEWS, position_months
 from .portfolio_engine import POLYMER_MOPJ_CATEGORY, polymer_mopj_label
 from .season_legend import freeze_season, show_chart
 from .static_export import configure_static_export_browser
@@ -461,7 +461,7 @@ def _chart_from_spec(
                                                frames.get("strategies", pd.DataFrame()), category, weight)
         data = monthly.add_prefix(f"{category}_")
         chart = build_spread_structure_chart(
-            category, MONTHS, snapshot_offsets, data, title=f"{title} · 逐月结构", chart_id=chart_id,
+            category, MONTHS, snapshot_offsets, data, structure_view=spec.get("structure_view", "rolling"), title=f"{title} · 逐月结构", chart_id=chart_id,
             display_family=title, aspect=aspect,
             tenor_mode="calendar_month" if structure_anchor == "当前自然月" else "data_latest_month",
         )
@@ -505,6 +505,7 @@ def _chart_from_spec(
             tenors=[str(item) for item in spec.get("tenors", [])],
             tenor_mode=tenor_mode,
             tenor_count=int(spec.get("tenor_count", 12)),
+            structure_view=spec.get("structure_view", "rolling"),
             snapshot_offsets=snapshot_offsets,
             frame=frame,
             title=title,
@@ -529,6 +530,7 @@ def _chart_from_spec(
             tenors=[str(item) for item in spec.get("tenors", [])],
             tenor_mode=tenor_mode,
             tenor_count=int(spec.get("tenor_count", 12)),
+            structure_view=spec.get("structure_view", "rolling"),
             snapshot_offsets=snapshot_offsets,
             frame=frame,
             title=title,
@@ -780,7 +782,7 @@ def _section_tile_figure(artifact: ChartArtifact, width: int, height: int):
     if paper_ends:
         fig.update_yaxes(nticks=3, tickformat=",.0f")
     axis = fig.layout.xaxis
-    month_ticks = list(axis.categoryarray or axis.ticktext or ())
+    month_ticks = [] if artifact.meta.get("structure_view") else list(axis.categoryarray or axis.ticktext or ())
     if month_ticks and all(str(t)[-2:].isdigit() for t in month_ticks):
         if len({str(t)[:-2] for t in month_ticks}) == 1 or all("<br>" in str(t) for t in month_ticks):
             positions = month_ticks if axis.type == "category" else list(axis.tickvals)
@@ -793,7 +795,8 @@ def _section_tile_figure(artifact: ChartArtifact, width: int, height: int):
         name = str(trace.name or "")
         first, sep, rest = name.partition(" ")
         if sep and len(first.split("/")) == 3 and first[:4].isdigit():
-            trace.name = rest
+            day = pd.Timestamp(first)
+            trace.name = f"{rest} {day:%m/%d}" if artifact.meta.get("structure_view") else rest
 
     if ends and fig.layout.yaxis.range:
         low, high = map(float, fig.layout.yaxis.range)
@@ -1253,6 +1256,10 @@ def render_report_page(
 ) -> None:
     frames = _report_frames(sources, portfolios, basis_formula_df, merged_for_formula, strategy_df)
     output_dir, aspect, structure_anchor, export_all = _render_controls(page_type, workbook_path, on_refresh)
+    structure_view = st.radio("结构图横轴", list(STRUCTURE_VIEWS), format_func=STRUCTURE_VIEWS.get,
+                              horizontal=True, key=f"{page_type}_structure_view")
+    report_config = {**report_config, "charts": {key: {**spec, "structure_view": structure_view}
+                     for key, spec in report_config["charts"].items()}}
     metrics = _metric_series_map(report_config, frames)
     units = _report_metric_units(report_config, metrics)
     tables = {}

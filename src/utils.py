@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -29,3 +30,15 @@ def setup_logging(level: str = "INFO", file_path: str | None = None) -> None:
 def load_yaml(path: str | Path) -> dict[str, Any]:
     with Path(path).open("r", encoding="utf-8") as f:
         return yaml.safe_load(f) or {}
+
+def default_workbook_path(config: dict[str, Any], project_root: str | Path) -> str:
+    """Use the same saved-workbook preference for the dashboard and stdio clients."""
+    override = os.environ.get("DASHBOARD_WORKBOOK_PATH")
+    if override:
+        return override
+    local = Path(project_root) / "config" / "workbook.local.yaml"
+    if local.is_file():
+        path = load_yaml(local).get("workbook_path")
+        if path:
+            return str(path)
+    return str(config["excel"]["workbook_path"])

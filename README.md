@@ -10,6 +10,8 @@
 - Softer workspace-style UI with clearer chart annotations
 - Lunar-calendar seasonality view for China-specific seasonal reading
 
+The 期货结构分析 section links each product curve to a related monthly position and its fixed-delivery-month seasonality. Both curves use the same rolling-month anchor, with their own actual quote dates. It supports configurable calendar spreads, comparison dates, weekly selections and a three-panel PNG export.
+
 ## Project structure
 
 - `src/`: dashboard app, launcher, and analysis engines

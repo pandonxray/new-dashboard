@@ -81,7 +81,7 @@ def update_season_reference(fig, *, hidden=False):
                 text=f"往年{label}中位数 {median.loc[period]:,.2f} {unit}　·　阴影为各年旬中位数的中间 50%")
 
 
-def research_chart(title, lines, unit, source, cutoff, note, kind="history", current_date=None, show_reference=False, structure_view="rolling", season_months=(1, 12)):
+def research_chart(title, lines, unit, source, cutoff, note, kind="history", current_date=None, show_reference=False, structure_view="rolling", season_months=(1, 12), axis_anchor=None):
     """Lines contain (legend, x-indexed observations, actual dates aligned to that index)."""
     fig = go.Figure()
     endpoints = []
@@ -89,7 +89,7 @@ def research_chart(title, lines, unit, source, cutoff, note, kind="history", cur
     lows, highs = [], []
     structure = kind in ("curve", "change")
     seasonal = kind == "season"
-    month_axis = delivery_axis(lines[0][1].index, current_date, structure_view) if structure and lines else []
+    month_axis = delivery_axis(lines[0][1].index, axis_anchor if axis_anchor is not None else current_date, structure_view) if structure and lines else []
     months = [row["month"] for row in month_axis]
     for label, values, dates in lines:
         if structure:
@@ -201,7 +201,7 @@ def season_chart(series, years, title, unit, source, cutoff, note, show_referenc
                           current_date=series.index.max(), show_reference=show_reference, season_months=months)
 
 
-def structure_chart(snapshots, labels, changes, title, unit, source, cutoff, structure_view="rolling"):
+def structure_chart(snapshots, labels, changes, title, unit, source, cutoff, structure_view="rolling", *, axis_anchor=None):
     if not snapshots:
         return None
     current_date, current = snapshots["最新"]
@@ -215,4 +215,4 @@ def structure_chart(snapshots, labels, changes, title, unit, source, cutoff, str
     note = f"{current_date:%Y-%m-%d} 同月报价减各比较日" if changes else "同一条曲线取同一天各月报价"
     label = "结构变化" if changes else "逐月结构"
     return research_chart(f"{title} · {label}（{STRUCTURE_VIEWS[structure_view]}）", lines, unit, source, cutoff, note,
-                          "change" if changes else "curve", current_date=current_date, structure_view=structure_view)
+                          "change" if changes else "curve", current_date=current_date, structure_view=structure_view, axis_anchor=axis_anchor)

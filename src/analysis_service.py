@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-import os
 import threading
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -13,10 +12,10 @@ import pandas as pd
 from .dashboard_data import DashboardDataBundle, SOURCE_LABELS, load_dashboard_data, series_groups
 from .metric_metadata import resolve_metric_metadata
 from .portfolio_engine import POLYMER_MOPJ_CATEGORY, polymer_mopj_strategies
-from .monthly_research import L_MINUS_PP, curve_snapshots, market_families, market_months, month_spread, position_months
+from .monthly_research import L_MINUS_PP, STRUCTURE_VIEWS, delivery_axis, curve_snapshots, market_families, market_months, month_spread, position_months
 from .risk_engine import summarize_risk_metrics
 from .seasonal_engine import seasonal_stats
-from .utils import load_yaml
+from .utils import default_workbook_path, load_yaml
 
 
 def _json_safe(value: Any) -> Any:
@@ -38,6 +37,21 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
+def _annual_quotes(series, years):
+    if not 1 <= len(set(years)) <= 10 or any(not 1 <= year <= 9999 for year in years):
+        raise ValueError("quote_years must specify 1 to 10 distinct calendar years")
+    result = []
+    for year in sorted(set(years), reverse=True):
+        part = series.loc[series.index.year == year].dropna()
+        result.append({
+            "year": year, "count": len(part),
+            "last_quote_date": part.index[-1].date().isoformat() if len(part) else None,
+            "last_value": part.iloc[-1] if len(part) else None,
+            "dates": part.index.strftime("%Y-%m-%d").tolist(), "values": part.tolist(),
+        })
+    return result
+
+
 class DashboardAnalysisService:
     """Read-only access to dashboard data with workbook-mtime based caching."""
 
@@ -48,12 +62,12 @@ class DashboardAnalysisService:
     ) -> None:
         self.project_root = Path(project_root or Path(__file__).resolve().parents[1])
         self.app_config = load_yaml(self.project_root / "config" / "app.yaml")
-        configured_path = os.environ.get("DASHBOARD_WORKBOOK_PATH") or self.app_config["excel"]["workbook_path"]
-        self.workbook_path = Path(workbook_path or configured_path)
+        self.workbook_path = Path(workbook_path or default_workbook_path(self.app_config, self.project_root))
         self._bundle: DashboardDataBundle | None = None
         self._workbook_mtime_ns: int | None = None
         self._loaded_at: datetime | None = None
         self._lock = threading.RLock()
+        self.report_config = load_yaml(self.project_root / "config" / "report_charts.yaml")
 
     def _workbook_stamp(self) -> int:
         if not self.workbook_path.exists():
@@ -124,6 +138,7 @@ class DashboardAnalysisService:
                         "label": metadata["label"],
                         "unit": metadata["unit"],
                         "frequency": metadata["frequency"],
+                        "risk_basis": metadata.get("risk_basis"),
                         "formula": metadata["formula"],
                         "note": str(extra.get("note") or ""),
                         "observations": int(len(clean)),
@@ -236,6 +251,7 @@ class DashboardAnalysisService:
             {
                 "service": "new-dashboard-mcp",
                 "mode": "read-only",
+                "analytics_version": "6.1",
                 "workbook_path": str(self.workbook_path),
                 "workbook_modified_at": datetime.fromtimestamp(
                     self._workbook_stamp() / 1_000_000_000,
@@ -291,6 +307,7 @@ class DashboardAnalysisService:
         start_date: str | None = None,
         end_date: str | None = None,
         limit: int = 500,
+        quote_years: list[int] | None = None,
     ) -> dict[str, Any]:
         _, resolved_source, resolved_metric, series, metadata = self._resolve_metric(metric, source)
         filtered = self._filter_series(
@@ -300,11 +317,16 @@ class DashboardAnalysisService:
         ).dropna()
         bounded_limit = max(1, min(int(limit), 2000))
         returned = filtered.tail(bounded_limit)
+        # Scope catalog observation fields to the requested interval too.
+        if start_date or end_date:
+            snapshot = self._snapshot(filtered)
+            metadata = {**metadata, **{k: snapshot[k] for k in ("observations", "start_date", "latest_date", "latest_value")}}
         return _json_safe(
             {
                 "metric_id": f"{resolved_source}:{resolved_metric}",
                 "metadata": metadata,
                 "summary": self._snapshot(filtered),
+                **({"annual_quotes": _annual_quotes(filtered, quote_years)} if quote_years is not None else {}),
                 "total_observations": int(len(filtered)),
                 "returned_observations": int(len(returned)),
                 "truncated": len(filtered) > len(returned),
@@ -376,9 +398,9 @@ class DashboardAnalysisService:
         frame = frame.tail(bounded_lookback)
         transformed = pd.DataFrame(index=frame.index)
         return_basis: dict[str, str] = {}
-        for column in frame:
+        for column, _, metadata in resolved:
             clean = frame[column].dropna()
-            if not clean.empty and (clean > 0).all():
+            if metadata["risk_basis"] != "diff" and not clean.empty and (clean > 0).all():
                 transformed[column] = frame[column].pct_change(fill_method=None)
                 return_basis[column] = "pct_change"
             else:
@@ -428,10 +450,12 @@ class DashboardAnalysisService:
         })
 
     def monthly_research(self, family=None, group="market", first_month="01", second_month=None,
-                         l_percent=50, as_of_date=None, limit=120):
+                         l_percent=50, as_of_date=None, limit=120, quote_years=None, structure_view="rolling"):
+        if structure_view not in STRUCTURE_VIEWS:
+            raise ValueError("structure_view must be rolling or fixed")
         bundle = self._ensure_loaded()
         families = market_families(bundle.sources)
-        positions = list(dict.fromkeys([L_MINUS_PP, *bundle.strategy_df["Category"].dropna()]))
+        positions = list(dict.fromkeys([L_MINUS_PP, *bundle.strategy_df.get("Category", pd.Series(dtype=str)).dropna()]))
         if group not in ("market", "position"):
             raise ValueError("group must be market or position")
         choices = [name for _, name in families] if group == "market" else positions
@@ -457,17 +481,45 @@ class DashboardAnalysisService:
             cutoff = pd.Timestamp.today().normalize()
         series = series.loc[:cutoff].dropna()
         samples = curve_snapshots(frame, cutoff)
+        axis = delivery_axis(frame.columns, samples["最新"][0], structure_view) if samples else []
         curves = []
         for label, (day, row) in samples.items():
+            row = row.reindex([item["month"] for item in axis])
             curves.append({"period": label, "date": day, "values": row.to_dict(),
-                           "change_to_latest": (samples["最新"][1] - row).to_dict()})
+                           "change_to_latest": (samples["最新"][1].reindex(row.index) - row).to_dict()})
         formula = formulas[first_month] if second_month is None else f"({formulas[first_month]}) − ({formulas[second_month]})"
         return _json_safe({"family": family, "formula": formula, "unit": unit, "frequency": "工作日",
                            "workbook_path": str(self.workbook_path), "as_of_date": cutoff,
                            "workbook_modified_at": datetime.fromtimestamp(self._workbook_mtime_ns / 1e9, tz=timezone.utc),
                            "last_observation": series.index.max() if not series.empty else None,
                            "history": [{"date": d, "value": v} for d, v in series.tail(limit).items()],
-                           "months": list(frame), "curves": curves})
+                           **({"annual_quotes": _annual_quotes(series, quote_years)} if quote_years is not None else {}),
+                           "months": list(frame), "curves": curves, "monthly_axis": axis, "structure_view": structure_view})
+
+    def list_report_charts(self, report="weekly"):
+        from .report_queries import report_catalog
+        return report_catalog(self.report_config, report)
+
+    def _report_provenance(self, cutoff):
+        return {
+            "workbook_path": str(self.workbook_path),
+            "workbook_modified_at": datetime.fromtimestamp(self._workbook_mtime_ns / 1e9, tz=timezone.utc),
+            "as_of_date": cutoff.date().isoformat() if cutoff is not None else None,
+        }
+
+    def get_report_chart(self, chart_id, l_percent=50, as_of_date=None, structure_view="rolling"):
+        from .report_queries import report_chart
+        cutoff = self._parse_date(as_of_date, "as_of_date")
+        with self._lock:
+            result = report_chart(self.report_config, self._ensure_loaded(), chart_id, cutoff, l_percent, structure_view)
+            return _json_safe({**self._report_provenance(cutoff), **result})
+
+    def get_daily_movers(self, window=1, as_of_date=None):
+        from .report_queries import daily_movers
+        cutoff = self._parse_date(as_of_date, "as_of_date")
+        with self._lock:
+            result = daily_movers(self.report_config, self._ensure_loaded(), cutoff, window)
+            return _json_safe({**self._report_provenance(cutoff), **result})
 
     def get_pp_powder_prices(
         self,

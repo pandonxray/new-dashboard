@@ -8,8 +8,23 @@ from .metric_metadata import resolve_metric_metadata
 from .portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_strategies
 
 MONTHS = [f"{i:02d}" for i in range(1, 13)]
-SNAPSHOTS = ("最新", "1 有价日前", "3 有价日前", "1 周前", "2 周前", "1 个月前")
+SNAPSHOTS = ("最新", "1 有价日前", "3 有价日前", "1 周前", "2 周前", "1 个月前", "3 个月前")
 L_MINUS_PP = "L − PP"
+
+
+STRUCTURE_VIEWS = {"rolling": "滚动月份", "fixed": "固定交割月"}
+
+
+def delivery_axis(months, anchor, view="rolling"):
+    """Order fixed-month observations against one anchor, including adjacent spread pairs."""
+    if view not in STRUCTURE_VIEWS:
+        raise ValueError("structure_view must be rolling or fixed")
+    rows = []
+    for key in months:
+        first_month = int(str(key).split("−")[0])
+        offset = (first_month - anchor.month) % 12
+        rows.append({"month": key, "offset": offset, "relative_month": "M" if offset == 0 else f"M+{offset}"})
+    return sorted(rows, key=lambda row: row["offset"] if view == "rolling" else str(row["month"]))
 
 
 def market_families(sources):
@@ -91,7 +106,8 @@ def curve_snapshots(frame, cutoff):
     dates = available.index
     latest = dates[-1]
     targets = [latest, *(dates[-n-1] if len(dates) > n else None for n in (1, 3)),
-               latest - pd.Timedelta(weeks=1), latest - pd.Timedelta(weeks=2), latest - pd.DateOffset(months=1)]
+               latest - pd.Timedelta(weeks=1), latest - pd.Timedelta(weeks=2), latest - pd.DateOffset(months=1),
+               latest - pd.DateOffset(months=3)]
     for label, target in zip(SNAPSHOTS, targets):
         if target is None:
             continue

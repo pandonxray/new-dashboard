@@ -50,6 +50,20 @@ The project includes a read-only stdio MCP server for querying the same workbook
 
 Available tools include metric discovery, time-series retrieval, single-series risk and seasonality analysis, multi-series comparison, and PP powder price queries. The server automatically reloads data when the configured workbook changes. Override the workbook for a session with the `DASHBOARD_WORKBOOK_PATH` environment variable.
 
+For clients that do not pass environment variables, set `workbook_path` in the local-only `config/workbook.local.yaml`. Both the dashboard and MCP prefer `DASHBOARD_WORKBOOK_PATH` when provided.
+
+The V6 report tools use the dashboard templates and the current saved workbook. They return structured data over stdio.
+
+| Tool | Example |
+| --- | --- |
+| `list_report_charts` | `{"report":"weekly"}` returns sections and chart IDs. Use `daily` for the daily templates. |
+| `get_report_chart` | `{"chart_id":"basket_contributions","l_percent":65}` returns the January position's weekly change and its legs. `netback_spot` includes the original and normalized netback at the same spot quotation date. |
+| `get_daily_movers` | `{"window":5}` returns group rankings by unit and end date, with actual start and end dates. Valid windows are 1, 5 and 20 quoted observations. |
+
+Both report data tools accept `as_of_date` (YYYY-MM-DD) to restrict observations in the saved workbook. `get_series` and `monthly_research` accept an optional `quote_years` list of up to ten calendar years for actual dated quotes and each year's last value. `monthly_research` also supplies up to seven dated curve snapshots. Both `monthly_research` and `get_report_chart` support `structure_view="rolling"` (M, M+1 through M+11 with the underlying delivery months) and `"fixed"` (calendar-month order). All snapshots use the same delivery-month axis. The dashboard supports viewing the two structures together and adding each to the weekly report.
+
+To check the running process, call `dashboard_status` and look for `analytics_version` **6.1**. Reconnect a client with a cached tool list to discover the new tools.
+
 ## Build the Windows executable
 
 Run:

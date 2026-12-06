@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 
+from .monthly_research import delivery_axis
 from .risk_engine import percentile_of_value, zscore_of_value
 from .seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
 from .static_export import configure_static_export_browser
@@ -521,6 +522,37 @@ def _structure_metrics(
     return metrics
 
 
+def apply_structure_axis(fig, axis, view):
+    rolling = view == "rolling"
+    months = [str(row["month"]) + "月" for row in axis]
+    labels = [row["relative_month"] + "<br>" + month for row, month in zip(axis, months)] if rolling else months
+    xs = list(range(len(axis)))
+    fig.update_xaxes(type="linear", title_text="", tickmode="array", tickvals=xs, ticktext=labels,
+                     tickangle=0, range=[-0.45, len(axis) - 0.55])
+    if rolling and len(axis) >= 6:
+        for sector, name in enumerate(("近端", "中段", "远端")):
+            slots = [i for i, row in enumerate(axis) if row["offset"] // 4 == sector]
+            if not slots:
+                continue
+            left, right = slots[0] - 0.5, slots[-1] + 0.5
+            fig.add_vrect(x0=left, x1=right, fillcolor=("rgba(53,115,156,.055)" if sector != 1
+                           else "rgba(53,115,156,.018)"), line_width=0, layer="below")
+            fig.add_annotation(x=(left + right) / 2, y=1.015, xref="x", yref="paper", text=name,
+                               yanchor="bottom", showarrow=False, font=dict(size=11, color="#627886"))
+    fig.update_layout(meta={**(fig.layout.meta or {}), "structure_view": view})
+
+
+def _structure_card_metrics(axis, latest, previous):
+    if not latest:
+        return {}
+    by_offset = {row["offset"]: i for i, row in enumerate(axis)}
+    anchor_month = (int(axis[0]["month"]) - axis[0]["offset"] - 1) % 12 + 1
+    full_months = [f"{(anchor_month - 1 + i) % 12 + 1:02d}" for i in range(12)]
+    def ordered(values):
+        return [values[by_offset[i]] if i in by_offset else None for i in range(12)]
+    return _structure_metrics(full_months, ordered(latest), ordered(previous) if previous else None)
+
+
 def build_curve_snapshot_chart(
     curve_family: str,
     tenors: list[str],
@@ -532,6 +564,7 @@ def build_curve_snapshot_chart(
     display_family: str | None = None,
     tenor_mode: str | None = None,
     tenor_count: int = 12,
+    structure_view: str = "rolling",
 ) -> ChartArtifact:
     if frame is None or frame.empty:
         return _placeholder_chart(chart_id, title or curve_family, "数据缺失/未找到序列", aspect)
@@ -546,7 +579,10 @@ def build_curve_snapshot_chart(
 
     family_label = display_family or curve_family
     plot_tenors = _resolve_tenor_order(tenors, tenor_mode=tenor_mode, tenor_count=tenor_count, reference_date=frame_latest_date)
-    x_labels = [f"{family_label}{tenor}" for tenor in plot_tenors]
+    anchor = pd.Timestamp.today() if tenor_mode in {"calendar_month", "current_month"} else frame_latest_date
+    axis = delivery_axis(plot_tenors, anchor, structure_view)
+    plot_tenors = [row["month"] for row in axis]
+    hover_months = [f"{row['relative_month']} · {row['month']}月" for row in axis]
     columns = [_column_for_tenor(curve_family, tenor, data.columns) for tenor in plot_tenors]
     if not any(columns):
         return _placeholder_chart(chart_id, title or f"{family_label}期限结构", "数据缺失/未找到序列", aspect)
@@ -559,7 +595,6 @@ def build_curve_snapshot_chart(
     fig = go.Figure()
     manifest_dates: list[str] = []
     snapshot_values: dict[str, list[float | None]] = {}
-    ends = []
     for offset in snapshot_offsets:
         label = str(offset.get("label", ""))
         days = int(offset.get("days", 0))
@@ -574,13 +609,13 @@ def build_curve_snapshot_chart(
         lag = (latest_date - snap_date).days
         line = comparison_line(lag, is_latest)
         fig.add_trace(go.Scatter(
-            x=x_labels, y=y_values, mode="lines+markers", name=_snapshot_label(label, snap_date),
+            x=list(range(len(axis))), y=y_values, mode="lines+markers", name=_snapshot_label(label, snap_date),
+            customdata=hover_months, hovertemplate="%{customdata} · %{y:,.2f}<extra>%{fullData.name}</extra>",
+            meta={"period": label, "date": snap_date.date().isoformat()},
             legendrank=0 if is_latest else lag + 1, line=line,
             marker=dict(size=7 if is_latest else 3, color=line["color"]), connectgaps=False,
         ))
         snapshot_values[label] = y_values
-        last = max(i for i, value in enumerate(y_values) if value is not None)
-        ends.append(CurveEnd(last, snap_date, y_values[last], line["color"], is_latest))
         manifest_dates.append(snap_date.date().isoformat())
 
     if not fig.data:
@@ -589,12 +624,11 @@ def build_curve_snapshot_chart(
     fig.data = tuple(sorted(fig.data, key=lambda trace: trace.legendrank, reverse=True))
     chart_title = title or f"{family_label}期限结构"
     _apply_report_layout(fig, chart_title, aspect=aspect)
-    fig.update_xaxes(title_text="", tickangle=0, type="category", categoryorder="array", categoryarray=x_labels)
+    apply_structure_axis(fig, axis, structure_view)
     fig.update_yaxes(title_text="value")
-    levels = [v for row in snapshot_values.values() for v in row if v is not None]
-    label_curve_ends(fig, ends, min(levels), max(levels))
+    fig.update_layout(margin=dict(b=114), hovermode="closest")
     latest_values = snapshot_values.get("最新", [])
-    structure_meta = _structure_metrics(plot_tenors, latest_values, snapshot_values.get("一周前")) if latest_values else {}
+    structure_meta = _structure_card_metrics(axis, latest_values, snapshot_values.get("一周前"))
     return ChartArtifact(
         chart_id=chart_id,
         title=chart_title,
@@ -602,7 +636,7 @@ def build_curve_snapshot_chart(
         meta={
             "latest_date": pd.Timestamp(latest_date).date().isoformat(),
             "snapshot_dates": manifest_dates,
-            "tenor_order": plot_tenors,
+            "tenor_order": plot_tenors, "monthly_axis": axis, "structure_view": structure_view,
             "structure_anchor_date": pd.Timestamp(frame_latest_date).date().isoformat(),
             **structure_meta,
         },
@@ -621,6 +655,7 @@ def build_spread_structure_chart(
     display_family: str | None = None,
     tenor_mode: str | None = None,
     tenor_count: int = 12,
+    structure_view: str = "rolling",
 ) -> ChartArtifact:
     if frame is None or frame.empty:
         return _placeholder_chart(chart_id, title or spread_family, "数据缺失/未找到序列", aspect)
@@ -635,6 +670,10 @@ def build_spread_structure_chart(
 
     family_label = display_family or spread_family.replace("_", "-")
     plot_tenors = _resolve_tenor_order(tenors, tenor_mode=tenor_mode, tenor_count=tenor_count, reference_date=frame_latest_date)
+    anchor = pd.Timestamp.today() if tenor_mode in {"calendar_month", "current_month"} else frame_latest_date
+    axis = delivery_axis(plot_tenors, anchor, structure_view)
+    plot_tenors = [row["month"] for row in axis]
+    hover_months = [f"{row['relative_month']} · {row['month']}月" for row in axis]
     columns = [_column_for_tenor(spread_family, tenor, data.columns) for tenor in plot_tenors]
     if not any(columns):
         return _placeholder_chart(chart_id, title or f"{family_label}价差结构", "数据缺失/未找到序列", aspect)
@@ -645,7 +684,6 @@ def build_spread_structure_chart(
         return _placeholder_chart(chart_id, title or f"{family_label}价差结构", "数据缺失/未找到序列", aspect)
 
     x_values = list(range(len(plot_tenors)))
-    x_labels = [f"M<br>{plot_tenors[0]}"] + [f"M+{idx}<br>{tenor}" for idx, tenor in enumerate(plot_tenors[1:], start=1)]
     fig = go.Figure()
     manifest_dates: list[str] = []
     snapshot_rows: list[dict[str, Any]] = []
@@ -667,42 +705,22 @@ def build_spread_structure_chart(
     if not snapshot_rows:
         return _placeholder_chart(chart_id, title or f"{family_label}价差结构", "数据缺失/未找到序列", aspect)
 
-    for x0, x1, fill, label in [
-        (-0.5, 3.5, "rgba(44, 102, 136, 0.035)", "近端"),
-        (3.5, 7.5, "rgba(79, 111, 143, 0.035)", "中段"),
-        (7.5, len(x_values) - 0.5, "rgba(38, 59, 74, 0.035)", "远端"),
-    ]:
-        if x0 < len(x_values) - 0.5:
-            fig.add_vrect(x0=x0, x1=min(x1, len(x_values) - 0.5), fillcolor=fill, line_width=0, layer="below")
-            fig.add_annotation(
-                x=(x0 + min(x1, len(x_values) - 0.5)) / 2,
-                y=1.035,
-                xref="x",
-                yref="paper",
-                text=label,
-                showarrow=False,
-                font=dict(size=12, color="#7b8791"),
-            )
-
     latest_row = next((row for row in snapshot_rows if row["is_latest"]), None)
-    ends = []
-    levels = [0.0]
     for row in sorted(snapshot_rows, key=lambda item: (item["is_latest"], item["date"])):
         lag = (latest_date - row["date"]).days
         primary = row["is_latest"]
         line = comparison_line(lag, primary)
         fig.add_trace(go.Scatter(
             x=x_values, y=row["values"], mode="lines+markers", name=_snapshot_label(row["label"], row["date"]),
+            customdata=hover_months, hovertemplate="%{customdata} · %{y:,.2f}<extra>%{fullData.name}</extra>",
+            meta={"period": row["label"], "date": row["date"].date().isoformat()},
             legendrank=0 if primary else lag + 1, line=line, marker=dict(color=line["color"], size=8 if primary else 3),
             connectgaps=False,
         ))
-        last = max(i for i, value in enumerate(row["values"]) if value is not None)
-        ends.append(CurveEnd(last, row["date"], row["values"][last], line["color"], primary))
-        levels.extend(value for value in row["values"] if value is not None)
 
     latest_values = pd.Series(latest_row["values"] if latest_row else [], dtype="float64")
     latest_values = latest_values.dropna()
-    if not latest_values.empty:
+    if len(latest_values) > 1 and latest_values.max() != latest_values.min():
         max_idx = int(latest_values.idxmax())
         min_idx = int(latest_values.idxmin())
         for idx, label, ay in [(max_idx, "最高", -32), (min_idx, "最低", 32)]:
@@ -727,14 +745,7 @@ def build_spread_structure_chart(
     chart_title = title or f"{family_label}价差结构"
     _apply_report_layout(fig, chart_title, aspect=aspect)
     fig.add_hline(y=0, line_width=1.6, line_dash="dash", line_color="#6f7780")
-    fig.update_xaxes(
-        title_text="滚动月份结构",
-        tickmode="array",
-        tickvals=x_values,
-        ticktext=x_labels,
-        tickangle=0,
-        range=[-0.45, len(x_values) - 0.55],
-    )
+    apply_structure_axis(fig, axis, structure_view)
     fig.update_yaxes(title_text="价差", zeroline=False)
     fig.update_layout(
         margin=dict(l=70, r=42, t=88, b=112),
@@ -742,9 +753,8 @@ def build_spread_structure_chart(
         hovermode="x unified",
     )
     week_row = next((row for row in snapshot_rows if row.get("label") == "一周前"), None)
-    label_curve_ends(fig, ends, min(levels), max(levels))
-    structure_meta = _structure_metrics(
-        plot_tenors,
+    structure_meta = _structure_card_metrics(
+        axis,
         latest_row["values"],
         week_row["values"] if week_row is not None else None,
     ) if latest_row else {}
@@ -755,7 +765,7 @@ def build_spread_structure_chart(
         meta={
             "latest_date": pd.Timestamp(latest_date).date().isoformat(),
             "snapshot_dates": manifest_dates,
-            "tenor_order": plot_tenors,
+            "tenor_order": plot_tenors, "monthly_axis": axis, "structure_view": structure_view,
             "structure_anchor_date": pd.Timestamp(frame_latest_date).date().isoformat(),
             **structure_meta,
         },

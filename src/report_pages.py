@@ -40,6 +40,7 @@ from .data_freshness import (
 from .metric_metadata import resolve_metric_metadata
 from .monthly_research import MONTHS, STRUCTURE_VIEWS, position_months
 from .portfolio_engine import POLYMER_MOPJ_CATEGORY, polymer_mopj_label
+from .season_controls import season_controls
 from .season_legend import freeze_season, show_chart
 from .static_export import configure_static_export_browser
 
@@ -478,14 +479,14 @@ def _chart_from_spec(
     if chart_type == "seasonal":
         prepared, seasonal_title = _prepare_seasonal_spec(spec, anchor_date)
         source_name, series = _resolve_series(prepared, frames)
-        artifact = build_seasonal_chart(series, title=seasonal_title, chart_id=chart_id, aspect=aspect)
+        artifact = build_seasonal_chart(series, title=seasonal_title, chart_id=chart_id, aspect=aspect, **spec.get("season_window", {}))
         artifact.source_series = source_name
         artifact = _attach_metric_metadata(artifact, source, source_name or chart_id, seasonal_title, source_name or chart_id, frame=frame)
         return _attach_freshness_diagnostics(artifact, [(source, source_name or chart_id, series)], frames)
     if chart_type == "seasonal_spread":
         spread_title, series, source_name = _build_derived_spread(spec, frames, anchor_date)
         title = spread_title or title
-        artifact = build_seasonal_chart(series, title=title, chart_id=chart_id, aspect=aspect)
+        artifact = build_seasonal_chart(series, title=title, chart_id=chart_id, aspect=aspect, **spec.get("season_window", {}))
         artifact.source_series = source_name
         metadata_source = str(spec.get("left", {}).get("source", "derived"))
         artifact = _attach_metric_metadata(artifact, metadata_source, source_name or chart_id, title, source_name or chart_id)
@@ -1258,7 +1259,15 @@ def render_report_page(
     output_dir, aspect, structure_anchor, export_all = _render_controls(page_type, workbook_path, on_refresh)
     structure_view = st.radio("结构图横轴", list(STRUCTURE_VIEWS), format_func=STRUCTURE_VIEWS.get,
                               horizontal=True, key=f"{page_type}_structure_view")
-    report_config = {**report_config, "charts": {key: {**spec, "structure_view": structure_view}
+    date_indices = [frame.index for frame in sources.values() if not frame.empty and isinstance(frame.index, pd.DatetimeIndex)]
+    season_window = {}
+    if date_indices:
+        with st.expander("模板季节图时间区间"):
+            season_window = season_controls(f"{page_type}_season", min(idx.min() for idx in date_indices),
+                                           max(idx.max() for idx in date_indices))
+            if season_window is None:
+                return
+    report_config = {**report_config, "charts": {key: {**spec, "structure_view": structure_view, "season_window": season_window}
                      for key, spec in report_config["charts"].items()}}
     metrics = _metric_series_map(report_config, frames)
     units = _report_metric_units(report_config, metrics)

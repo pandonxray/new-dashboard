@@ -43,16 +43,18 @@ def test_actual_season_endpoint_and_leap_day():
     assert pd.Timestamp(curves[-1].x[0]).strftime("%m-%d") == "02-29"
 
 
-def test_equal_year_end_values_get_distinct_dated_labels():
+def test_equal_year_end_values_label_only_the_latest_actual_quote():
     days = pd.to_datetime(["2023-12-29", "2024-12-29", "2024-12-30"])
     title = polymer_mopj_label(59)
     assert title == "L+PP-MOPJ(L59%+P41%)"
     chart = season_chart(pd.Series([9, 9, None], index=days), [2024, 2023], title, "元/吨",
                          "Test.xlsx", "2024-12-31", "测试配方")
     tags = [a for a in chart.fig.layout.annotations if a.showarrow]
-    assert len(tags) == 2 and tags[0].x == tags[1].x and tags[0].ay != tags[1].ay
-    assert all(a.y == 9 and "9.00" in a.text for a in tags)
-    assert any("2024-12-29" in a.text for a in tags)
+    assert len(tags) == 1 and tags[0].name == "2024" and tags[0].y == 9
+    assert "2024-12-29" in tags[0].text and "9.00" in tags[0].text
+    historical = visible_season(chart.fig, {"2024"})
+    tags = [a for a in historical.layout.annotations if a.showarrow]
+    assert len(tags) == 1 and "可见最新 · 2023-12-29" in tags[0].text
 
 
 def test_year_toggle_refits_range_and_removes_its_marker_and_tag():
@@ -123,3 +125,32 @@ def test_rolling_and_fixed_curve_share_contract_quotes_across_new_year():
             assert pd.isna(vals["12"])
             values.append(vals)
         pd.testing.assert_series_equal(*values)
+
+
+def test_short_series_does_not_reduce_another_seasonal_default():
+    from streamlit.testing.v1 import AppTest
+
+    script = """
+import pandas as pd
+import streamlit as st
+from src.research_workbench import render_series_view
+name = st.selectbox("测试指标", ["短历史", "长历史"])
+dates = pd.date_range("2019-01-01", "2026-12-01", freq="MS")
+series = pd.Series(range(len(dates)), index=dates)
+if name == "短历史":
+    series = series.loc["2025":]
+render_series_view(series, name, "元/吨", "fixture.xlsx", dates[-1], name, "季节性")
+"""
+    app = AppTest.from_string(script, default_timeout=20).run()
+    assert not app.exception and app.multiselect[0].value == [2026, 2025]
+    app.selectbox[0].set_value("长历史").run()
+    assert not app.exception and app.multiselect[0].value == [2026, 2025, 2024, 2023, 2022]
+    app.selectbox[1].set_value("自定义日期").run()
+    app.date_input[0].set_value((pd.Timestamp("2020-03-01").date(), pd.Timestamp("2022-12-01").date())).run()
+    assert app.multiselect[0].value == [2022, 2021, 2020]
+    assert app.dataframe[0].value.index.min() == pd.Timestamp("2020-03-01")
+    app.select_slider[0].set_value((4, 7)).run()
+    detail = app.dataframe[0].value
+    assert detail.index.month.min() == 4 and detail.index.month.max() == 7
+    app.selectbox[1].set_value("近 5 个有价年份").run()
+    assert len(app.multiselect[0].value) == 5 and not app.exception

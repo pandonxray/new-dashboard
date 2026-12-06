@@ -251,7 +251,7 @@ class DashboardAnalysisService:
             {
                 "service": "new-dashboard-mcp",
                 "mode": "read-only",
-                "analytics_version": "6.1",
+                "analytics_version": "6.2",
                 "workbook_path": str(self.workbook_path),
                 "workbook_modified_at": datetime.fromtimestamp(
                     self._workbook_stamp() / 1_000_000_000,
@@ -507,11 +507,20 @@ class DashboardAnalysisService:
             "as_of_date": cutoff.date().isoformat() if cutoff is not None else None,
         }
 
-    def get_report_chart(self, chart_id, l_percent=50, as_of_date=None, structure_view="rolling"):
+    def get_report_chart(self, chart_id, l_percent=50, as_of_date=None, structure_view="rolling",
+                         season_start_date=None, season_end_date=None, season_months=None):
         from .report_queries import report_chart
         cutoff = self._parse_date(as_of_date, "as_of_date")
+        start = self._parse_date(season_start_date, "season_start_date")
+        end = self._parse_date(season_end_date, "season_end_date")
+        if start is not None and end is not None and start > end:
+            raise ValueError("season_start_date must be on or before season_end_date")
+        months = (1, 12) if season_months is None else season_months
+        if len(months) != 2 or not 1 <= months[0] <= months[1] <= 12:
+            raise ValueError("season_months must be an inclusive month pair from 1 to 12")
+        window = {"years": 5 if start is None and end is None else None, "start_date": start, "end_date": end, "months": months}
         with self._lock:
-            result = report_chart(self.report_config, self._ensure_loaded(), chart_id, cutoff, l_percent, structure_view)
+            result = report_chart(self.report_config, self._ensure_loaded(), chart_id, cutoff, l_percent, structure_view, window)
             return _json_safe({**self._report_provenance(cutoff), **result})
 
     def get_daily_movers(self, window=1, as_of_date=None):

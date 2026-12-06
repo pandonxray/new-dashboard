@@ -78,7 +78,8 @@ def test_seasonal_hover_shows_the_full_actual_date_and_value():
     assert artifact.fig.layout.xaxis.hoverformat == "%m-%d"
     tags = {annotation.y: annotation.text for annotation in artifact.fig.layout.annotations if annotation.showarrow}
     assert "2026-07-31" in tags[130.0] and "130.00" in tags[130.0]
-    assert "2025-07-31" in tags[110.0] and "110.00" in tags[110.0]
+    assert len(tags) == 1
+    assert {end["date"] for end in artifact.fig.layout.meta["season_ends"]} == {"2025-07-31", "2026-07-31"}
 
 
 def test_interpolated_seasonal_points_are_distinguished_from_quotes():
@@ -126,3 +127,16 @@ def test_export_all_missing_charts_produces_no_pngs(tmp_path):
     assert result["skipped_count"] == 1
     assert result["errors"] == []
     assert list(tmp_path.glob("*.png")) == []
+
+
+def test_seasonal_report_filters_observations_and_dated_endpoints_together():
+    dates = pd.date_range("2015-01-01", "2026-12-01", freq="MS")
+    series = pd.Series(range(len(dates)), index=dates)
+    fig = build_seasonal_chart(series, "test", years=None, start_date="2016-05-01",
+                               end_date="2020-06-01", months=(4, 6))
+    assert fig.meta["display_years"] == list(range(2016, 2021))
+    assert fig.meta["window_start"] == "2016-05-01" and fig.meta["latest_date"] == "2020-06-01"
+    assert all(tag["date"].endswith("06-01") for tag in fig.fig.layout.meta["season_ends"])
+    assert list(fig.fig.layout.xaxis.range) == ["2001-04-01", "2001-06-30"]
+    empty = build_seasonal_chart(series, "test", start_date="2030-01-01")
+    assert empty.status == "missing"

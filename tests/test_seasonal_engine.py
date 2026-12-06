@@ -54,3 +54,17 @@ def test_seasonal_stats_excludes_current_year_from_history():
     assert stats["seasonal_deviation"] == 85.0
     assert stats["history_years"] == 2
     assert stats["history_samples"] == 2
+
+
+def test_choose_quoted_years_after_date_and_month_filters():
+    from src.seasonal_engine import seasonal_sample
+
+    days = pd.to_datetime(["2015-05-01", "2017-05-01", "2019-05-01", "2020-05-01",
+                           "2021-01-04", "2023-05-01", "2025-05-01", "2026-05-01"])
+    series = pd.Series([1, 2, 3, 4, 5, 6, 7, None], index=days)
+    selected = seasonal_sample(series, months=(5, 5))
+    assert selected.index.year.tolist() == [2017, 2019, 2020, 2023, 2025]
+    custom = seasonal_sample(series, None, "2019-05-01", "2023-05-01", (5, 5))
+    assert custom.tolist() == [3, 4, 6]
+    matrix = seasonal_matrix(series, years=5, interpolate=False)
+    assert matrix.columns.tolist() == [2019, 2020, 2021, 2023, 2025]

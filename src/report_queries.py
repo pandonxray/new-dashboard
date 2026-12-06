@@ -30,7 +30,7 @@ def dated_frames(bundle, cutoff):
     return frames
 
 
-def report_chart(config, bundle, chart_id, cutoff, l_percent, structure_view):
+def report_chart(config, bundle, chart_id, cutoff, l_percent, structure_view, season_window=None):
     if structure_view not in STRUCTURE_VIEWS:
         raise ValueError("structure_view must be rolling or fixed")
     if chart_id not in config["charts"]:
@@ -47,7 +47,8 @@ def report_chart(config, bundle, chart_id, cutoff, l_percent, structure_view):
         frames["wind"], frames["wind_continue"], frames["manual"], frames["spot"], frames["basis_formula"]
     )
     frames["strategies"] = bundle.strategy_df
-    chart = _chart_from_spec(chart_id, {**spec, "l_percent": l_percent, "structure_view": structure_view}, frames, config["snapshot_offsets"], "PPT 16:9")
+    spec = {**spec, "l_percent": l_percent, "structure_view": structure_view, "season_window": season_window or {}}
+    chart = _chart_from_spec(chart_id, spec, frames, config["snapshot_offsets"], "PPT 16:9")
     result = {"chart_id": chart_id, "title": chart.title, "type": spec["type"], "status": chart.status,
               "message": chart.message, "source_series": chart.source_series, "metadata": chart.meta}
     if chart.status != "ready":

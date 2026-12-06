@@ -11,7 +11,7 @@ import plotly.graph_objects as go
 
 from .monthly_research import delivery_axis
 from .risk_engine import percentile_of_value, zscore_of_value
-from .seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
+from .seasonal_engine import remove_feb29, season_axis_range, seasonal_matrix, seasonal_sample, seasonal_stats
 from .static_export import configure_static_export_browser
 
 
@@ -77,7 +77,9 @@ def label_curve_ends(fig: go.Figure, ends: list[CurveEnd], low: float, high: flo
             for end in ends if end.group
         ]
         fig.update_layout(meta=metadata)
-        current_end = next((end for end in ends if end.group and end.primary), None)
+        # Keep all dated quotes in metadata for the legend and MCP, but label just the latest visible one.
+        ends = [max(ends, key=lambda end: end.date)]
+        current_end = ends[0] if ends[0].primary else None
         if current_end:
             asof_x = current_end.x.isoformat() if isinstance(current_end.x, pd.Timestamp) else current_end.x
             fig.add_shape(name="season_asof", type="line", xref="x", yref="paper",
@@ -99,10 +101,11 @@ def label_curve_ends(fig: go.Figure, ends: list[CurveEnd], low: float, high: flo
     for i in reversed(range(len(centers) - 1)):
         centers[i] = min(centers[i], centers[i + 1] - gap)
     for end, anchor, center in zip(ordered, anchors, centers):
+        prefix = "最新 · " if end.primary else "可见最新 · " if end.group else ""
         fig.add_annotation(
             x=end.x.isoformat() if isinstance(end.x, pd.Timestamp) else end.x,
             y=end.value, xref="x", yref="y", name=end.group,
-            text=f"{'最新 · ' if end.primary else ''}{end.date:%Y-%m-%d}<br><b>{end.value:,.2f}</b>",
+            text=f"{prefix}{end.date:%Y-%m-%d}<br><b>{end.value:,.2f}</b>",
             showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor=end.color,
             ax=12, ay=round(center - anchor), xanchor="left", yanchor="middle", align="left",
             font=dict(size=11 if end.primary else 10,
@@ -239,17 +242,22 @@ def build_seasonal_chart(
     mode: str = "price",
     chart_id: str = "seasonal",
     aspect: str = "PPT 16:9",
-    years: int = 5,
+    years: int | None = 5,
     show_mean: bool = True,
     show_iqr: bool = True,
     show_decile_band: bool = True,
+    start_date=None,
+    end_date=None,
+    months=(1, 12),
 ) -> ChartArtifact:
-    clean = _clean_series(series)
-    if clean.empty:
+    raw = _clean_series(series)
+    if raw.empty:
         return _placeholder_chart(chart_id, title, "数据缺失/未找到序列", aspect)
-
-    seasonal_source = remove_feb29(clean.to_frame("value"))["value"]
-    matrix = seasonal_matrix(seasonal_source, years=years, interpolate=True)
+    seasonal_source = seasonal_sample(remove_feb29(raw.to_frame("value"))["value"], years, start_date, end_date, months)
+    if seasonal_source.empty:
+        return _placeholder_chart(chart_id, title, "所选日期和月份内没有有效报价", aspect)
+    clean = seasonal_source
+    matrix = seasonal_matrix(clean, years=None, interpolate=True)
     if matrix.empty:
         return _placeholder_chart(chart_id, title, "数据缺失/季节性样本不足", aspect)
 
@@ -341,9 +349,12 @@ def build_seasonal_chart(
         )
 
     _apply_report_layout(fig, title, aspect=aspect)
-    meta = _metric_snapshot(title, clean)["_raw"]
+    # Trailing changes and percentiles use uninterrupted price history as of the displayed quote.
+    meta = _metric_snapshot(title, raw.loc[:latest_date])["_raw"]
+    comparison = history_matrix.loc[latest_key].dropna() if latest_key in history_matrix.index else pd.Series(dtype=float)
+    meta["seasonal_deviation"] = float(clean.iloc[-1] - comparison.mean()) if not comparison.empty else np.nan
     subtitle = (
-        f"最新 {meta.get('latest_date', '')}  |  "
+        f"{clean.index.min():%Y-%m-%d} 至 {latest_date:%Y-%m-%d} · {len(matrix.columns)} 个年份  |  "
         f"最新值 {_format_number(meta.get('latest'), 1)}  |  "
         f"5D {_format_number(meta.get('d5'), 1)}  |  "
         f"3Y分位 {_format_percent(meta.get('pct_3y'))}  |  "
@@ -376,7 +387,7 @@ def build_seasonal_chart(
         hoverformat="%m-%d",
         dtick="M1",
         title_text="",
-        range=[pd.Timestamp("2001-01-01").to_pydatetime(), pd.Timestamp("2001-12-31").to_pydatetime()],
+        range=season_axis_range(2001, months),
         automargin=False,
         gridcolor="rgba(36, 52, 71, 0.05)",
         linecolor="rgba(36, 52, 71, 0.16)",
@@ -399,6 +410,9 @@ def build_seasonal_chart(
             "mode": mode,
             "source_series": getattr(series, "name", "") or title,
             "history_years": history_year_count,
+            "display_years": list(map(int, matrix.columns)),
+            "window_start": clean.index.min().date().isoformat(), "window_end": latest_date.date().isoformat(),
+            "season_months": list(months),
         }
     )
     return ChartArtifact(chart_id=chart_id, title=title, fig=fig, meta=meta, source_series=meta["source_series"])

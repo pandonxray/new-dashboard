@@ -40,11 +40,12 @@ try:
     from .industry_engine import NETBACK_WEIGHTS, NORMALIZED_NETBACK, POWDER_REGION_METRICS
     from .metric_metadata import resolve_metric_metadata
     from .portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_label, polymer_mopj_strategies
+    from .season_controls import season_controls
     from .season_legend import show_chart
     from .chart_factory import SEASON_CURRENT_INK, comparison_line, CurveEnd, build_seasonal_chart, build_spread_structure_chart, label_curve_ends
     from .report_pages import render_report_page
     from .risk_engine import build_risk_report, percentile_of_value, var_es_over_window, zscore_of_value
-    from .seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
+    from .seasonal_engine import remove_feb29, seasonal_matrix, seasonal_sample, seasonal_stats
     from .utils import default_workbook_path, load_yaml, setup_logging
 except ImportError:
     from src.dashboard_data import load_dashboard_data, merge_formula_inputs
@@ -62,11 +63,12 @@ except ImportError:
     from src.industry_engine import NETBACK_WEIGHTS, NORMALIZED_NETBACK, POWDER_REGION_METRICS
     from src.metric_metadata import resolve_metric_metadata
     from src.portfolio_engine import POLYMER_MOPJ_CATEGORY, build_portfolios, polymer_mopj_label, polymer_mopj_strategies
+    from src.season_controls import season_controls
     from src.season_legend import show_chart
     from src.chart_factory import SEASON_CURRENT_INK, comparison_line, CurveEnd, build_seasonal_chart, build_spread_structure_chart, label_curve_ends
     from src.report_pages import render_report_page
     from src.risk_engine import build_risk_report, percentile_of_value, var_es_over_window, zscore_of_value
-    from src.seasonal_engine import remove_feb29, seasonal_matrix, seasonal_stats
+    from src.seasonal_engine import remove_feb29, seasonal_matrix, seasonal_sample, seasonal_stats
     from src.utils import default_workbook_path, load_yaml, setup_logging
 
 
@@ -1199,7 +1201,7 @@ def _lunar_axis_label(month: int, day: int, is_leap: bool) -> str:
     return f"{month_label}{LUNAR_DAY_NAMES[day - 1]}"
 
 
-def _build_lunar_seasonal_matrix(series: pd.Series, years: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+def _build_lunar_seasonal_matrix(series: pd.Series, years: int | None) -> tuple[pd.DataFrame, pd.DataFrame]:
     clean = _clean_datetime_series(series)
     if clean.empty:
         return pd.DataFrame(), pd.DataFrame()
@@ -1207,7 +1209,6 @@ def _build_lunar_seasonal_matrix(series: pd.Series, years: int) -> tuple[pd.Data
     rows: list[dict[str, object]] = []
     axis_rows: list[dict[str, object]] = []
     latest_lunar_year = _solar_to_lunar(clean.index.max())[0]
-    first_lunar_year = latest_lunar_year - years + 1
     axis_year = latest_lunar_year
     axis_days = _lunar_year_days(axis_year)
     for offset in range(axis_days):
@@ -1231,8 +1232,6 @@ def _build_lunar_seasonal_matrix(series: pd.Series, years: int) -> tuple[pd.Data
             lunar_year, lunar_month, lunar_day, is_leap, ordinal = _solar_to_lunar(date)
         except ValueError:
             continue
-        if lunar_year < first_lunar_year or lunar_year > latest_lunar_year:
-            continue
         axis_key = _lunar_axis_key(lunar_month, lunar_day, is_leap)
         rows.append(
             {
@@ -1240,6 +1239,7 @@ def _build_lunar_seasonal_matrix(series: pd.Series, years: int) -> tuple[pd.Data
                 "axis_label": _lunar_axis_label(lunar_month, lunar_day, is_leap),
                 "ordinal": int(ordinal),
                 "year": str(lunar_year),
+                "date": date,
                 "value": float(value),
             }
         )
@@ -1248,7 +1248,11 @@ def _build_lunar_seasonal_matrix(series: pd.Series, years: int) -> tuple[pd.Data
         return pd.DataFrame(), pd.DataFrame()
 
     raw = pd.DataFrame(rows)
+    if years is not None:
+        raw = raw[raw["year"].isin(sorted(raw["year"].unique())[-years:])]
     axis_meta = pd.DataFrame(axis_rows).drop_duplicates("axis_key").sort_values("ordinal").set_index("axis_key")
+    plotted = raw[raw["axis_key"].isin(axis_meta.index)]
+    axis_meta.attrs["last_quotes"] = plotted.groupby("year").tail(1).set_index("year")[["axis_label", "date", "value"]].to_dict("index")
     matrix = raw.groupby(["axis_key", "year"])["value"].last().unstack("year")
     matrix = matrix.reindex(axis_meta.index)
     matrix.index = axis_meta["axis_label"].tolist()
@@ -1306,13 +1310,14 @@ def _add_lunar_latest_marker(fig: go.Figure, series: pd.Series, matrix: pd.DataF
     )
 
 
-def _render_lunar_seasonality_section(series: pd.Series, title: str, years: int) -> None:
+def _render_lunar_seasonality_section(series: pd.Series, title: str, years: int | None, months=(1, 12)) -> None:
     matrix, axis_meta = _build_lunar_seasonal_matrix(series, years)
     if matrix.empty:
         st.info("当前样本不足，暂时无法生成农历季节图。")
         return
     observed = matrix.notna()
-    matrix = matrix.interpolate(method="linear", limit_area="inside")
+    if tuple(months) == (1, 12):
+        matrix = matrix.interpolate(method="linear", limit_area="inside")
 
     clean = _clean_datetime_series(series)
     if clean.empty:
@@ -1359,12 +1364,14 @@ def _render_lunar_seasonality_section(series: pd.Series, title: str, years: int)
     d5 = float(clean.iloc[-1] - clean.iloc[-6]) if len(clean) > 5 else np.nan
 
     ends = []
+    for year, quote in axis_meta.attrs["last_quotes"].items():
+        lag = latest_lunar_year - int(year)
+        color = comparison_line(lag, lag == 0, seasonal=True)["color"]
+        ends.append(CurveEnd(x_values.index(quote["axis_label"]), quote["date"], quote["value"], color, lag == 0, year))
     if latest_axis_label in matrix.index:
         fig.add_trace(go.Scatter(x=[latest_axis_label], y=[latest_value], mode="markers", name="最新点",
                                  legendgroup=str(latest_lunar_year), showlegend=False,
                                  marker=dict(color=SEASON_CURRENT_INK, size=12, line=dict(color="white", width=2))))
-        ends.append(CurveEnd(x_values.index(latest_axis_label), latest_date, latest_value,
-                             SEASON_CURRENT_INK, True, str(latest_lunar_year)))
 
     chart_title = f"{title} 农历季节性" if title else "农历季节性曲线"
     subtitle = (
@@ -1427,7 +1434,7 @@ def _render_lunar_seasonality_section(series: pd.Series, title: str, years: int)
     cols[1].metric("季节性偏离", _format_metric(seasonal_deviation))
 
 
-def _render_report_style_seasonal_chart(series: pd.Series, title: str, years: int, unit: str = "") -> None:
+def _render_report_style_seasonal_chart(series: pd.Series, title: str, years: int | None, unit: str = "", months=(1, 12)) -> None:
     seasonal_source = _clean_datetime_series(series)
     if seasonal_source.empty:
         st.info("当前样本不足，暂时无法生成季节性图。")
@@ -1438,7 +1445,7 @@ def _render_report_style_seasonal_chart(series: pd.Series, title: str, years: in
         title=chart_title,
         chart_id=f"dashboard_seasonal_{next(_PLOTLY_KEY_COUNTER)}",
         aspect="PPT 16:9",
-        years=years,
+        years=years, months=months,
     )
     if artifact.status != "ready":
         st.info(artifact.message or "当前样本不足，暂时无法生成季节性图。")
@@ -1454,18 +1461,33 @@ def _render_report_style_seasonal_chart(series: pd.Series, title: str, years: in
 
 def _render_seasonality_section(series: pd.Series, title: str = "") -> None:
     _render_section_intro("Seasonality", "季节路径", "同一指标按年对齐后看路径、分位带和当前季节位置。")
-    years = st.slider("季节性回看年数", 3, 15, APP_CONFIG.get("analysis", {}).get("seasonal_years", 5))
-    _render_report_style_seasonal_chart(series, title, years)
+    _seasonality_window(series, title, "", False)
+
+
+def _seasonality_window(series, title, unit, lunar):
+    clean = _clean_datetime_series(series)
+    if clean.empty:
+        st.info("当前区间没有有效报价。")
+        return
+    options = season_controls(f"risk_season_{title}", clean.index.min(), clean.index.max(),
+                              calendar="农历年" if lunar else "自然年")
+    if options is None:
+        return
+    window = {**options, "years": None}
+    sample = seasonal_sample(clean, **window)
+    if sample.empty:
+        st.info("所选日期和月份内没有有效报价。")
+        return
+    if lunar:
+        _render_lunar_seasonality_section(sample, title, options["years"], options["months"])
+    else:
+        _render_report_style_seasonal_chart(sample, title, options["years"], unit, options["months"])
 
 
 def _render_seasonality_section_soft(series: pd.Series, title: str = "", unit: str = "") -> None:
     _render_section_intro("Seasonality", "季节路径", "把历年路径放在同一时间轴上，看当前点位在季节上偏高还是偏低。")
     view_mode = st.radio("季节性视图", ["自然日历", "农历日历"], horizontal=True, key=f"seasonal_view_{title}")
-    years = st.slider("季节性回看年数", 3, 15, APP_CONFIG.get("analysis", {}).get("seasonal_years", 5))
-    if view_mode == "农历日历":
-        _render_lunar_seasonality_section(series, title, years)
-        return
-    _render_report_style_seasonal_chart(series, title, years, unit)
+    _seasonality_window(series, title, unit, view_mode == "农历日历")
 
 
 def _build_driver_frame(package) -> pd.DataFrame:

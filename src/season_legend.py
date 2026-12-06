@@ -65,6 +65,9 @@ def visible_season(fig, hidden):
         view.add_annotation(text="点击图例中的年份显示曲线", x=.5, y=.5, xref="paper", yref="paper", showarrow=False)
     if view.layout.meta.get("season_title"):
         update_season_reference(view, hidden="season_thirds" in hidden)
+        if view.layout.meta.get("season_card_header"):
+            view.update_layout(title_text="")
+            view.layout.annotations = [a for a in view.layout.annotations if a.name != "season_thirds"]
     return view
 
 

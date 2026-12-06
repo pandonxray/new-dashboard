@@ -753,6 +753,11 @@ def _section_tile_figure(artifact: ChartArtifact, width: int, height: int):
         for trace in fig.data:
             if trace.type == "scatter" and "text" in (trace.mode or ""):
                 trace.textfont.size = 12
+    if artifact.meta.get("futures_board") and artifact.meta.get("structure_view"):
+        top, bottom = 30, 91 if len(fig.data) <= 5 else 108
+        for trace in fig.data:
+            day = pd.Timestamp(trace.meta["date"])
+            trace.name = f"{trace.meta['period'].replace(' ', '')} · {day:%m/%d}"
     if paper_ends:
         right = 138
         for a in paper_ends:

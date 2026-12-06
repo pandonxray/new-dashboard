@@ -34,6 +34,7 @@ try:
         decompose_change_between_dates,
         run_driver_scenarios,
     )
+    from .futures_section import render_futures_section
     from .research_workbench import quote_summary, render_series_view, render_workbench, select_polymer_weight, show_research_chart
     from .monthly_research import strategy_month
     from .research_charts import history_chart, research_chart
@@ -57,6 +58,7 @@ except ImportError:
         decompose_change_between_dates,
         run_driver_scenarios,
     )
+    from src.futures_section import render_futures_section
     from src.research_workbench import quote_summary, render_series_view, render_workbench, select_polymer_weight, show_research_chart
     from src.monthly_research import strategy_month
     from src.research_charts import history_chart, research_chart
@@ -204,6 +206,12 @@ def _inject_theme() -> None:
         .quote-strip { display:grid; grid-template-columns:minmax(12rem,2fr) repeat(3,minmax(6rem,1fr));
             align-items:center; gap:.65rem 1.25rem; background:white; border:1px solid var(--line);
             border-left:4px solid var(--accent); border-radius:8px; padding:.7rem 1.05rem; }
+        .futures-quote-strip { display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));background:white;
+            border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:8px;padding:.65rem .2rem; }
+        .futures-quote-strip div { display:grid;gap:.15rem;padding:0 .9rem;border-right:1px solid var(--line); }
+        .futures-quote-strip div:last-child { border-right:0; }
+        .futures-quote-strip span,.futures-quote-strip small { color:var(--muted);font-size:.78rem; }
+        .futures-quote-strip strong { color:var(--ink);font-size:1.3rem;font-variant-numeric:tabular-nums; }
         .quote-strip h2 { margin:0; padding:0; font-size:1.15rem; line-height:1.4; overflow-wrap:anywhere; }
         .quote-strip span,.quote-strip summary { color:var(--muted); font-size:.77rem; }
         .quote-strip span { display:block; }
@@ -2242,9 +2250,12 @@ def run_dashboard_app() -> None:
         logger.exception("Failed to load workbook data")
         return
 
-    pages = ["品种行情", "固定头寸", "现货与基差", "组合与风险分析", "下游指标", "周报出图", "日报出图", "数据目录"]
-    page = st.radio("研究板块", pages, horizontal=True, key="research_page", label_visibility="collapsed")
-    if page in pages[:3]:
+    pages = ["品种行情", "期货结构分析", "固定头寸", "现货与基差", "组合与风险分析", "下游指标", "周报出图", "日报出图", "数据目录"]
+    page = st.radio("研究板块", pages, index=pages.index("期货结构分析") if st.query_params.get("section") == "futures" else 0, horizontal=True, key="research_page", label_visibility="collapsed")
+    if page == "期货结构分析":
+        render_futures_section(workbook, sources, portfolios, strategy_df, APP_CONFIG)
+        return
+    if page in ("品种行情", "固定头寸", "现货与基差"):
         render_workbench(page, workbook, sources, portfolios, strategy_df, downstream_meta, APP_CONFIG)
         return
     if page == "数据目录":

@@ -126,7 +126,7 @@ def research_chart(title, lines, unit, source, cutoff, note, kind="history", cur
             marker=dict(size=7 if primary else 3), connectgaps=False, customdata=extra,
             meta={"period": label, "date": end_date.date().isoformat()} if structure else None, hovertemplate=hover,
         ))
-        if not structure:
+        if not structure and (not seasonal or primary or len(valid) == 1):
             fig.add_trace(go.Scatter(x=[end_x.isoformat() if isinstance(end_x, pd.Timestamp) else end_x],
                                      y=[end_value], mode="markers", legendgroup=group,
                                      marker=dict(size=11 if primary else 6, color=color, line=dict(width=1, color="white")),

@@ -78,7 +78,8 @@ def test_seasonal_hover_shows_the_full_actual_date_and_value():
     assert artifact.fig.layout.xaxis.hoverformat == "%m-%d"
     tags = {annotation.y: annotation.text for annotation in artifact.fig.layout.annotations if annotation.showarrow}
     assert "2026-07-31" in tags[130.0] and "130.00" in tags[130.0]
-    assert "2025-07-31" in tags[110.0] and "110.00" in tags[110.0]
+    assert len(tags) == 1
+    assert {end["date"] for end in artifact.fig.layout.meta["season_ends"]} == {"2025-07-31", "2026-07-31"}
 
 
 def test_interpolated_seasonal_points_are_distinguished_from_quotes():

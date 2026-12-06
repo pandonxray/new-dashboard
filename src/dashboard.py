@@ -1239,6 +1239,7 @@ def _build_lunar_seasonal_matrix(series: pd.Series, years: int | None) -> tuple[
                 "axis_label": _lunar_axis_label(lunar_month, lunar_day, is_leap),
                 "ordinal": int(ordinal),
                 "year": str(lunar_year),
+                "date": date,
                 "value": float(value),
             }
         )
@@ -1250,6 +1251,8 @@ def _build_lunar_seasonal_matrix(series: pd.Series, years: int | None) -> tuple[
     if years is not None:
         raw = raw[raw["year"].isin(sorted(raw["year"].unique())[-years:])]
     axis_meta = pd.DataFrame(axis_rows).drop_duplicates("axis_key").sort_values("ordinal").set_index("axis_key")
+    plotted = raw[raw["axis_key"].isin(axis_meta.index)]
+    axis_meta.attrs["last_quotes"] = plotted.groupby("year").tail(1).set_index("year")[["axis_label", "date", "value"]].to_dict("index")
     matrix = raw.groupby(["axis_key", "year"])["value"].last().unstack("year")
     matrix = matrix.reindex(axis_meta.index)
     matrix.index = axis_meta["axis_label"].tolist()
@@ -1361,12 +1364,14 @@ def _render_lunar_seasonality_section(series: pd.Series, title: str, years: int 
     d5 = float(clean.iloc[-1] - clean.iloc[-6]) if len(clean) > 5 else np.nan
 
     ends = []
+    for year, quote in axis_meta.attrs["last_quotes"].items():
+        lag = latest_lunar_year - int(year)
+        color = comparison_line(lag, lag == 0, seasonal=True)["color"]
+        ends.append(CurveEnd(x_values.index(quote["axis_label"]), quote["date"], quote["value"], color, lag == 0, year))
     if latest_axis_label in matrix.index:
         fig.add_trace(go.Scatter(x=[latest_axis_label], y=[latest_value], mode="markers", name="最新点",
                                  legendgroup=str(latest_lunar_year), showlegend=False,
                                  marker=dict(color=SEASON_CURRENT_INK, size=12, line=dict(color="white", width=2))))
-        ends.append(CurveEnd(x_values.index(latest_axis_label), latest_date, latest_value,
-                             SEASON_CURRENT_INK, True, str(latest_lunar_year)))
 
     chart_title = f"{title} 农历季节性" if title else "农历季节性曲线"
     subtitle = (

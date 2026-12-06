@@ -77,7 +77,9 @@ def label_curve_ends(fig: go.Figure, ends: list[CurveEnd], low: float, high: flo
             for end in ends if end.group
         ]
         fig.update_layout(meta=metadata)
-        current_end = next((end for end in ends if end.group and end.primary), None)
+        # Keep all dated quotes in metadata for the legend and MCP, but label just the latest visible one.
+        ends = [max(ends, key=lambda end: end.date)]
+        current_end = ends[0] if ends[0].primary else None
         if current_end:
             asof_x = current_end.x.isoformat() if isinstance(current_end.x, pd.Timestamp) else current_end.x
             fig.add_shape(name="season_asof", type="line", xref="x", yref="paper",
@@ -99,10 +101,11 @@ def label_curve_ends(fig: go.Figure, ends: list[CurveEnd], low: float, high: flo
     for i in reversed(range(len(centers) - 1)):
         centers[i] = min(centers[i], centers[i + 1] - gap)
     for end, anchor, center in zip(ordered, anchors, centers):
+        prefix = "最新 · " if end.primary else "可见最新 · " if end.group else ""
         fig.add_annotation(
             x=end.x.isoformat() if isinstance(end.x, pd.Timestamp) else end.x,
             y=end.value, xref="x", yref="y", name=end.group,
-            text=f"{'最新 · ' if end.primary else ''}{end.date:%Y-%m-%d}<br><b>{end.value:,.2f}</b>",
+            text=f"{prefix}{end.date:%Y-%m-%d}<br><b>{end.value:,.2f}</b>",
             showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor=end.color,
             ax=12, ay=round(center - anchor), xanchor="left", yanchor="middle", align="left",
             font=dict(size=11 if end.primary else 10,

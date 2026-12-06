@@ -43,16 +43,18 @@ def test_actual_season_endpoint_and_leap_day():
     assert pd.Timestamp(curves[-1].x[0]).strftime("%m-%d") == "02-29"
 
 
-def test_equal_year_end_values_get_distinct_dated_labels():
+def test_equal_year_end_values_label_only_the_latest_actual_quote():
     days = pd.to_datetime(["2023-12-29", "2024-12-29", "2024-12-30"])
     title = polymer_mopj_label(59)
     assert title == "L+PP-MOPJ(L59%+P41%)"
     chart = season_chart(pd.Series([9, 9, None], index=days), [2024, 2023], title, "元/吨",
                          "Test.xlsx", "2024-12-31", "测试配方")
     tags = [a for a in chart.fig.layout.annotations if a.showarrow]
-    assert len(tags) == 2 and tags[0].x == tags[1].x and tags[0].ay != tags[1].ay
-    assert all(a.y == 9 and "9.00" in a.text for a in tags)
-    assert any("2024-12-29" in a.text for a in tags)
+    assert len(tags) == 1 and tags[0].name == "2024" and tags[0].y == 9
+    assert "2024-12-29" in tags[0].text and "9.00" in tags[0].text
+    historical = visible_season(chart.fig, {"2024"})
+    tags = [a for a in historical.layout.annotations if a.showarrow]
+    assert len(tags) == 1 and "可见最新 · 2023-12-29" in tags[0].text
 
 
 def test_year_toggle_refits_range_and_removes_its_marker_and_tag():

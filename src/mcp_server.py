@@ -119,11 +119,14 @@ def list_report_charts(report: str = "weekly") -> dict:
 
 @mcp.tool()
 def get_report_chart(chart_id: str, l_percent: int = 50, as_of_date: str | None = None,
-                     structure_view: str = "rolling") -> dict:
+                     structure_view: str = "rolling", season_start_date: str | None = None,
+                     season_end_date: str | None = None, season_months: tuple[int, int] | None = None) -> dict:
     """按图号取周报或日报图的数据、口径和质量提示。支持历史截止日、L 权重 0–100，结构横轴取 rolling 或 fixed。
-    结构图返回各期逐月值，季节图返回各年末值，研究图返回持仓监控、周变化贡献或同日估值。
+    结构图返回逐月值。季节图默认最近五个有报价年份，可用 season_start_date、season_end_date 取自定义区间，
+    season_months 如 [4, 9] 对比各年4月至9月。研究图返回头寸监控、周变化贡献或同日估值。
     """
-    return service.get_report_chart(chart_id, l_percent, as_of_date, structure_view)
+    return service.get_report_chart(chart_id, l_percent, as_of_date, structure_view,
+                                    season_start_date, season_end_date, season_months)
 
 
 @mcp.tool()

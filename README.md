@@ -62,7 +62,9 @@ The V6 report tools use the dashboard templates and the current saved workbook. 
 
 Both report data tools accept `as_of_date` (YYYY-MM-DD) to restrict observations in the saved workbook. `get_series` and `monthly_research` accept an optional `quote_years` list of up to ten calendar years for actual dated quotes and each year's last value. `monthly_research` also supplies up to seven dated curve snapshots. Both `monthly_research` and `get_report_chart` support `structure_view="rolling"` (M, M+1 through M+11 with the underlying delivery months) and `"fixed"` (calendar-month order). All snapshots use the same delivery-month axis. The dashboard supports viewing the two structures together and adding each to the weekly report.
 
-To check the running process, call `dashboard_status` and look for `analytics_version` **6.1**. Reconnect a client with a cached tool list to discover the new tools.
+Seasonal charts default to the latest five years with valid observations for the selected series. The workbench and daily/weekly report templates offer custom inclusive observation dates and a recurring calendar-month window. On the MCP, use `season_start_date`, `season_end_date` and optionally `season_months` (for example `[4, 9]`) on `get_report_chart`.
+
+To check the running process, call `dashboard_status` and look for `analytics_version` **6.2**. Reconnect a client with a cached tool list to discover the new tools.
 
 ## Build the Windows executable
 

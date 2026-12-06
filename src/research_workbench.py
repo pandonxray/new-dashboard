@@ -1,3 +1,4 @@
+from hashlib import sha256
 from html import escape
 from pathlib import Path
 
@@ -11,6 +12,8 @@ from .monthly_research import (
     market_months, month_spread, position_months,
 )
 from .portfolio_engine import POLYMER_MOPJ_CATEGORY, polymer_mopj_label
+from .season_controls import season_controls
+from .seasonal_engine import seasonal_sample
 from .season_legend import freeze_season, show_chart
 from .research_charts import history_chart, research_chart, season_chart, structure_chart
 
@@ -71,20 +74,29 @@ def render_series_view(clean, title, unit, workbook, cutoff, formula, view, scop
         window = clean.tail(count) if count else clean
         show_research_chart(history_chart(window, title, unit, source, cutoff, formula), workbook, f"{scope}_history")
     else:
+        identity = sha256(f"{workbook}|{title}|{formula}".encode()).hexdigest()[:16]
+        key = f"{scope}_season_{identity}"
+        window = season_controls(key, clean.index.min(), clean.index.max())
+        if window is None:
+            return
+        clean = seasonal_sample(clean, **window)
+        if clean.empty:
+            st.info("所选日期和月份内没有有效报价。")
+            return
         years = sorted(set(clean.index.year), reverse=True)
-        prior = st.session_state.get(f"{scope}_preferred_years", years[:5])
-        defaults = [y for y in prior if y in years] or (years[:5] if prior else [])
         with st.expander("选择对照年份与参考带"):
-            selected = st.multiselect("季节性对比年份", years, default=defaults,
-                                      key=f"{scope}_years_" + "_".join(map(str, years)))
+            selected = st.multiselect("季节性对比年份", years, default=years,
+                                      key=f"{key}_years_" + "_".join(map(str, years)))
             reference = st.checkbox("显示往年同旬参考", value=True, key=f"{scope}_season_reference",
                 help="每月按上、中、下旬分组。先取各年当旬有效观察值的中位数，再对往年等权取中位数和25%–75%区间。每旬至少需要三个可见对照年。")
-        st.session_state[f"{scope}_preferred_years"] = selected
         if selected:
-            show_research_chart(season_chart(clean, selected, title, unit, source, cutoff, formula, reference),
+            st.caption(f"显示 {len(selected)} 个有价年份 · " + "、".join(map(str, sorted(selected))))
+            show_research_chart(season_chart(clean, selected, title, unit, source, cutoff, formula, reference, window["months"]),
                                 workbook, f"{scope}_season")
+            clean = clean.loc[clean.index.year.isin(selected)]
         else:
             st.info("请选择至少一个年份以显示季节图。")
+            return
     with st.expander("历史报价明细"):
         st.dataframe(clean.rename(title).sort_index(ascending=False), use_container_width=True)
 

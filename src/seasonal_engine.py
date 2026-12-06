@@ -28,13 +28,34 @@ def _continuous_seasonal_index() -> pd.Index:
     return pd.date_range(f"{SEASONAL_YEAR}-01-01", f"{SEASONAL_YEAR}-12-31", freq="D").strftime("%m-%d")
 
 
-def seasonal_matrix(series: pd.Series, years: int = 5, interpolate: bool = True) -> pd.DataFrame:
-    s = _ensure_datetime_index(series.dropna())
+def seasonal_sample(series, years=5, start_date=None, end_date=None, months=(1, 12)):
+    """Apply inclusive observation dates and in-year months before counting quoted years."""
+    clean = _ensure_datetime_index(series.dropna()).replace([np.inf, -np.inf], np.nan).dropna()
+    if start_date is not None and end_date is not None and pd.Timestamp(start_date) > pd.Timestamp(end_date):
+        raise ValueError("开始日期不能晚于结束日期")
+    if not 1 <= months[0] <= months[1] <= 12:
+        raise ValueError("年内月份必须在 1 至 12 月之间，且起始月不晚于结束月")
+    clean = clean.loc[start_date:end_date]
+    if tuple(months) != (1, 12):
+        clean = clean.loc[(clean.index.month >= months[0]) & (clean.index.month <= months[1])]
+    if years is not None:
+        if years < 1:
+            raise ValueError("年份数至少为 1")
+        valid_years = clean.index.year.unique()[-years:]
+        clean = clean.loc[clean.index.year.isin(valid_years)]
+    return clean
+
+
+def season_axis_range(anchor_year, months):
+    first = pd.Timestamp(anchor_year, months[0], 1)
+    last = pd.Timestamp(anchor_year, months[1], 1) + pd.offsets.MonthEnd(0)
+    return [first.date().isoformat(), last.date().isoformat()]
+
+
+def seasonal_matrix(series: pd.Series, years: int | None = 5, interpolate: bool = True) -> pd.DataFrame:
+    s = seasonal_sample(series, years=years)
     if s.empty:
         return pd.DataFrame()
-
-    cutoff_year = s.index.max().year - years + 1
-    s = s[s.index.year >= cutoff_year]
 
     frame = pd.DataFrame({"value": s.values}, index=s.index)
     frame["year"] = frame.index.year
@@ -49,7 +70,7 @@ def seasonal_matrix(series: pd.Series, years: int = 5, interpolate: bool = True)
     return matrix
 
 
-def seasonal_stats(series: pd.Series, years: int = 5) -> dict[str, float | int]:
+def seasonal_stats(series: pd.Series, years: int | None = 5) -> dict[str, float | int]:
     series = _ensure_datetime_index(series.dropna())
     matrix = seasonal_matrix(series, years=years)
     if matrix.empty:
